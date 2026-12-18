@@ -112,7 +112,7 @@ ub = [x0; repeat([Inf, Inf, 1.0], N); fill(Inf, 9N); fill(Tₘ, N)]
 w0 = [repeat(x0, 4N + 1); zeros(N)]
 
 problem = collocation_problem(w, -X[end][1], g, w0; lb, ub)
-solution = SciMLBase.solve(problem, ipopt; verbose = false)
+solution = solve(problem, ipopt; verbose = false)
 -solution.objective
 ```
 
@@ -165,7 +165,7 @@ ub = [x0; fill(Inf, 2N + 6N); fill(1.0, N); Inf]
 w0 = [repeat(x0, 4N + 1); zeros(N); 1.0]
 
 problem = collocation_problem(w, tf, g, w0; lb, ub)
-solution = SciMLBase.solve(problem, ipopt; verbose = false)
+solution = solve(problem, ipopt; verbose = false)
 solution.objective
 ```
 
@@ -198,7 +198,7 @@ x, p = SX.sym("x", 2), SX.sym("p", 2)
 rhs = CasadiFunction("lotka_volterra", [x, p], [lotka_volterra(x, p)])
 ode = SciMLBase.ODEProblem(SciMLBase.ODEFunction(rhs), [4.0, 2.0], (0.0, 1.0), [2.5, 1.8])
 times = range(0.0, 1.0; length = 51)
-data = first.(SciMLBase.solve(ode, Tsit5(); saveat = times).u)
+data = first.(solve(ode, Tsit5(); saveat = times).u)
 data[1:5]
 ```
 
@@ -225,7 +225,7 @@ ub = [x0; fill(Inf, 8N + 2)]
 w0 = [repeat(x0, 4N + 1); 1.5; 1.0]
 
 problem = collocation_problem(w, J, g, w0; lb, ub)
-solution = SciMLBase.solve(problem, ipopt; verbose = false)
+solution = solve(problem, ipopt; verbose = false)
 solution.u[end-1:end]
 ```
 

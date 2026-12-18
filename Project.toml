@@ -5,6 +5,7 @@ authors = ["Alex Pascarella <alex.pascarella@ellissoide.com>"]
 
 [deps]
 CasADiNative = "30fb3c3e-f728-433f-984c-e53dd5973698"
+CommonSolve = "38540f10-b2f7-11e9-35d8-d573e4eb0ff2"
 Libdl = "8f399da3-3557-5675-b5ff-fb832c97cbdb"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 NaNMath = "77ba4419-2d1f-58cd-9bb1-8ffee604a2e3"
@@ -39,6 +40,7 @@ Aqua = "0.8"
 BifurcationKit = "0.8"
 CasADiNative = "0.2"
 ChainRulesCore = "1"
+CommonSolve = "0.2"
 DifferentiationInterface = "0.6, 0.7"
 ExplicitImports = "1.14"
 ForwardDiff = "1"

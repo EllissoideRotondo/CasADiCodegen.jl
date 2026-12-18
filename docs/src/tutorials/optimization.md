@@ -46,7 +46,7 @@ We solve with Ipopt and silence its output:
 using OptimizationIpopt: IpoptOptimizer
 
 ipopt = IpoptOptimizer(additional_options = Dict{String,Any}("print_level" => 0, "sb" => "yes"))
-solution = SciMLBase.solve(problem, ipopt)
+solution = solve(problem, ipopt)
 solution.u
 ```
 
@@ -62,7 +62,7 @@ The parameters are an argument of the generated code, so `remake` changes them w
 generating code again; with ``a = 1/2`` the minimum moves to ``(1/2, 1/4)``:
 
 ```@example optimization
-solution = SciMLBase.solve(SciMLBase.remake(problem; p = [0.5, 100.0]), ipopt)
+solution = solve(SciMLBase.remake(problem; p = [0.5, 100.0]), ipopt)
 solution.u
 ```
 
@@ -94,7 +94,7 @@ We start inside the disk; `lcons = [-Inf]` makes the constraint one-sided:
 ```@example optimization
 problem = SciMLBase.OptimizationProblem(f, [0.14, 0.14], [1.0, 100.0];
                                         lb = [-2.0, -1.0], ub = [2.0, 3.0], lcons = [-Inf], ucons = [1.0])
-solution = SciMLBase.solve(problem, ipopt)
+solution = solve(problem, ipopt)
 solution.u
 ```
 
@@ -135,7 +135,7 @@ in the order of the calls of `subject_to`, and no `lb` and `ub`. Ipopt reaches t
 minimum:
 
 ```@example optimization
-solution = SciMLBase.solve(problem, ipopt)
+solution = solve(problem, ipopt)
 solution.u
 ```
 

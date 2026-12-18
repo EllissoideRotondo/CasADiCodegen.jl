@@ -116,7 +116,7 @@ To call a SciML solver directly, make a SciML problem from the solver object of 
 
 ```@example solvers
 problem = SciMLBase.ODEProblem(cv, [1.0, 0.0, 0.0, 1.0], [1.0])    # the output times of cv are `saveat`
-solution = SciMLBase.solve(problem, Vern9(); abstol = 1e-13, reltol = 1e-13)
+solution = solve(problem, Vern9(); abstol = 1e-13, reltol = 1e-13)
 solution.u[end]
 ```
 
@@ -139,6 +139,6 @@ k = casadi.add(dae, "k", "parameter", "tunable")
 casadi.eq(dae, casadi.der(dae, y), -k * y)
 casadi.set_start(dae, "y", 1.0)
 casadi.set_start(dae, "k", 0.5)
-solution = SciMLBase.solve(SciMLBase.ODEProblem(dae, (0.0, 2.0)), Vern9(); abstol = 1e-12, reltol = 1e-12)
+solution = solve(SciMLBase.ODEProblem(dae, (0.0, 2.0)), Vern9(); abstol = 1e-12, reltol = 1e-12)
 solution[:y][end] ≈ exp(-1.0)
 ```

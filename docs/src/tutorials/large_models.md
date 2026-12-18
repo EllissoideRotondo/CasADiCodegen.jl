@@ -61,7 +61,7 @@ using OrdinaryDiffEqBDF: FBDF
 s = (1:N) ./ (N + 1)
 x0 = sin.(pi .* s) .+ 0.5 .* sin.(3pi .* s)
 problem = SciMLBase.ODEProblem(f, x0, (0.0, 0.1), [1.0, 5.0, 0.0])
-solution = SciMLBase.solve(problem, FBDF(); abstol = 1e-8, reltol = 1e-6)
+solution = solve(problem, FBDF(); abstol = 1e-8, reltol = 1e-6)
 solution[:y][end]
 ```
 
@@ -70,7 +70,7 @@ boundary temperature needs no new code:
 
 ```@example large
 heated = SciMLBase.remake(problem; p = [:uin => 1.0])
-SciMLBase.solve(heated, FBDF(); abstol = 1e-8, reltol = 1e-6)[:y][end]
+solve(heated, FBDF(); abstol = 1e-8, reltol = 1e-6)[:y][end]
 ```
 
 A larger chain changes `N` only.
@@ -116,7 +116,7 @@ g = SciMLBase.ODEFunction(bodies; jac = false, paramjac = false)
 phase = 2pi .* (1:n) ./ n
 z0 = vcat([[cos(a), sin(a), 0.1a] for a in phase]..., [[-0.3sin(a), 0.3cos(a), 0.0] for a in phase]...)
 orbits = SciMLBase.ODEProblem(g, z0, (0.0, 1.0), fill(1 / n, n))
-motion = SciMLBase.solve(orbits, Vern7(); abstol = 1e-10, reltol = 1e-10)
+motion = solve(orbits, Vern7(); abstol = 1e-10, reltol = 1e-10)
 extrema(motion[:energy])
 ```
 

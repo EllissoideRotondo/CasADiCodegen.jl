@@ -86,7 +86,7 @@ We start the pendulum at `x = 1`, `y = 0`, with the guess `λ = 1`:
 
 ```@example init
 problem = pendulum([0.0, 0.0, 1.0, 0.0, 1.0], x - x0, y - y0)
-solution = SciMLBase.solve(problem, Rodas5P())
+solution = solve(problem, Rodas5P())
 solution.retcode, solution.u[1]
 ```
 
@@ -101,8 +101,8 @@ The multiplier leaves its guess for the value 0 of a pendulum at rest at the sid
 variable can carry a condition, here `λ = 0` or `vy = 0` with `x = 1`:
 
 ```@example init
-from_lambda = SciMLBase.solve(pendulum([1.0, 0.0, 1.0, 0.0, 0.0], x - x0, λ), Rodas5P())
-from_speed = SciMLBase.solve(pendulum([1.0, 0.0, 1.0, 0.0, 0.0], x - x0, vy - vy0), Rodas5P())
+from_lambda = solve(pendulum([1.0, 0.0, 1.0, 0.0, 0.0], x - x0, λ), Rodas5P())
+from_speed = solve(pendulum([1.0, 0.0, 1.0, 0.0, 0.0], x - x0, vy - vy0), Rodas5P())
 from_lambda.u[1], from_speed.u[1]
 ```
 
@@ -111,7 +111,7 @@ stops at a height of up to about ``10^{-4}``. A condition can be any equation, a
 contain parameters, as `vy = g`:
 
 ```@example init
-upward = SciMLBase.solve(pendulum([1.0, 0.0, 1.0, 0.0, 0.0], x - x0, vy - g; tspan = (0.0, 3.0)), Rodas5P())
+upward = solve(pendulum([1.0, 0.0, 1.0, 0.0, 0.0], x - x0, vy - g; tspan = (0.0, 3.0)), Rodas5P())
 upward.u[1]
 ```
 
@@ -137,7 +137,7 @@ A square system is a `NonlinearProblem`, and any other count gives a
 guess, and an overdetermined one succeeds when its conditions agree:
 
 ```@example init
-SciMLBase.solve(under, Rodas5P()).retcode, SciMLBase.solve(over, Rodas5P()).retcode
+solve(under, Rodas5P()).retcode, solve(over, Rodas5P()).retcode
 ```
 
 A square system can be singular: with `x = 1` and `y = 0`, `vy` is free and keeps its
@@ -145,7 +145,7 @@ guess. Contradictory conditions fail; with `vy = 2` the constraint needs `λ = -
 
 ```@example init
 target = [1.0, 1.0, 0.0, 2.0]
-failed = SciMLBase.solve(pendulum([0.0, 2.0, 1.0, 0.0, 1.0], x - x0, y - y0, vy - vy0, λ - 1; parameters = target), Rodas5P())
+failed = solve(pendulum([0.0, 2.0, 1.0, 0.0, 1.0], x - x0, y - y0, vy - vy0, λ - 1; parameters = target), Rodas5P())
 failed.retcode
 ```
 
@@ -158,7 +158,7 @@ followed by the conditions:
 
 ```@example init
 inconsistent = pendulum([0.0, 2.0, 1.0, 0.0, 1.0], x - x0, y - y0, vy - vy0, λ - 1; parameters = target)
-alone = SciMLBase.solve(CasADiCodegen.initialization_problem(inconsistent), LevenbergMarquardt())
+alone = solve(CasADiCodegen.initialization_problem(inconsistent), LevenbergMarquardt())
 alone.retcode, round.(alone.resid; digits = 3)
 ```
 
@@ -167,7 +167,7 @@ vanishes:
 
 ```@example init
 consistent = pendulum([0.0, 0.0, 1.0, 0.0, 1.0], x - x0, y - y0, vy - vy0, λ; parameters = [1.0, 1.0, 0.0, 0.0])
-alone = SciMLBase.solve(CasADiCodegen.initialization_problem(consistent), LevenbergMarquardt())
+alone = solve(CasADiCodegen.initialization_problem(consistent), LevenbergMarquardt())
 alone.retcode, maximum(abs, alone.resid)
 ```
 
@@ -175,7 +175,7 @@ The solution is indexed by name, and any method of NonlinearSolve.jl applies, su
 the trust-region method on a square problem:
 
 ```@example init
-square = SciMLBase.solve(CasADiCodegen.initialization_problem(problem), TrustRegion())
+square = solve(CasADiCodegen.initialization_problem(problem), TrustRegion())
 square.retcode, square[:λ]
 ```
 
@@ -186,13 +186,13 @@ A new target is a new parameter value and needs no new code:
 ```@example init
 moving = pendulum([1.0, 0.0, 1.0, 0.0, 0.0], x - x0, vy - vy0)
 moving.ps[:vy0] = -0.1
-SciMLBase.solve(moving, Rodas5P())[:vy][1]
+solve(moving, Rodas5P())[:vy][1]
 ```
 
 Other conditions need a new conditions function, here `y = 0` and `vx = 0`:
 
 ```@example init
-sideways = SciMLBase.solve(pendulum([0.0, 0.0, 1.0, 0.0, 0.0], y - y0, vx), Rodas5P())
+sideways = solve(pendulum([0.0, 0.0, 1.0, 0.0, 0.0], y - y0, vx), Rodas5P())
 sideways.u[1]
 ```
 
@@ -204,7 +204,7 @@ The guess selects one of several solutions. At `x = 0.6` the pendulum hangs at
 `y = -0.8` or stands at `y = 0.8`, and Levenberg-Marquardt stays near the guess `y = -1`:
 
 ```@example init
-low = SciMLBase.solve(pendulum([-1.0, 0.0, 0.6, 0.0, 0.0], x - 0.6, vy - vy0), Rodas5P())
+low = solve(pendulum([-1.0, 0.0, 0.6, 0.0, 0.0], x - 0.6, vy - vy0), Rodas5P())
 low[:y][1]
 ```
 
@@ -231,7 +231,7 @@ problem are guesses. With `x = 1` and `y = 2`:
 ```@example init
 both = CasadiFunction("both", [x, q, t], [vcat(x - x0, (total - x) - y0)])
 f = SciMLBase.ODEFunction(sum_model; initialization = both, solved_parameters = [:total])
-solution = SciMLBase.solve(SciMLBase.ODEProblem(f, [0.0], (0.0, 1.0), [0.0, 1.0, 2.0]), Tsit5();
+solution = solve(SciMLBase.ODEProblem(f, [0.0], (0.0, 1.0), [0.0, 1.0, 2.0]), Tsit5();
                            initializealg = initialize, abstol = 1e-8, reltol = 1e-8)
 solution.ps[:total]
 ```
@@ -241,7 +241,7 @@ To solve for `x` instead, the condition is `y = 1` alone:
 ```@example init
 only_y = CasadiFunction("only_y", [x, q, t], [(total - x) - y0])
 f = SciMLBase.ODEFunction(sum_model; initialization = only_y)
-solution = SciMLBase.solve(SciMLBase.ODEProblem(f, [1.0], (0.0, 1.0), [4.0, 0.0, 1.0]), Tsit5();
+solution = solve(SciMLBase.ODEProblem(f, [1.0], (0.0, 1.0), [4.0, 0.0, 1.0]), Tsit5();
                            initializealg = initialize, abstol = 1e-8, reltol = 1e-8)
 solution.u[1], solution[:y][1]
 ```
@@ -257,7 +257,7 @@ prey = vcat(r, s)
 slope = vcat(1.5r - r * s, -3s + r * s)
 lotka = CasadiFunction("lotka", [prey], [slope])
 steady = SciMLBase.ODEFunction(lotka; initialization = CasadiFunction("steady", [prey], [slope]))
-solution = SciMLBase.solve(SciMLBase.ODEProblem(steady, [2.0, 1.0], (0.0, 10.0)), Tsit5();
+solution = solve(SciMLBase.ODEProblem(steady, [2.0, 1.0], (0.0, 10.0)), Tsit5();
                            initializealg = initialize, abstol = 1e-8, reltol = 1e-8)
 solution.u[1], solution.u[end]
 ```
@@ -267,7 +267,7 @@ be an expression of the state, here `r' = 0` and `r + s = 2`:
 
 ```@example init
 observed = CasadiFunction("observed", [prey], [vcat(slope[1], r + s - 2)])
-solution = SciMLBase.solve(SciMLBase.ODEProblem(SciMLBase.ODEFunction(lotka; initialization = observed), [1.0, 1.0], (0.0, 10.0)),
+solution = solve(SciMLBase.ODEProblem(SciMLBase.ODEFunction(lotka; initialization = observed), [1.0, 1.0], (0.0, 10.0)),
                            Tsit5(); initializealg = initialize, abstol = 1e-8, reltol = 1e-8)
 solution.u[1]
 ```

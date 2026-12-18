@@ -71,8 +71,8 @@ Rodas5P gives the same final state for the traced and the original problem, sinc
 Jacobians are exact:
 
 ```@example traced_problems
-solution = SciMLBase.solve(problem, Rodas5P(); abstol = 1e-10, reltol = 1e-10)
-reference = SciMLBase.solve(original, Rodas5P(); abstol = 1e-10, reltol = 1e-10)
+solution = solve(problem, Rodas5P(); abstol = 1e-10, reltol = 1e-10)
+reference = solve(original, Rodas5P(); abstol = 1e-10, reltol = 1e-10)
 solution.u[end], maximum(abs, solution.u[end] - reference.u[end])
 ```
 
@@ -88,7 +88,7 @@ per element, in the order of `vec(u0)` and of the parameters:
 
 ```@example traced_problems
 named = CasADiCodegen.traced_problem("rober", original; states = [:y₁, :y₂, :y₃], parameters = [:k₁, :k₂, :k₃])
-solution = SciMLBase.solve(named, Rodas5P(); abstol = 1e-10, reltol = 1e-10)
+solution = solve(named, Rodas5P(); abstol = 1e-10, reltol = 1e-10)
 solution[:y₂][end], SciMLBase.remake(named; p = [:k₁ => 0.08]).p
 ```
 
@@ -140,7 +140,7 @@ size(problem.f.jac_prototype), nnz(problem.f.jac_prototype)
 FBDF factorizes this sparse matrix. The traced problem keeps the matrix shape of the state:
 
 ```@example traced_problems
-solution = SciMLBase.solve(problem, FBDF(); abstol = 1e-8, reltol = 1e-8, save_everystep = false)
+solution = solve(problem, FBDF(); abstol = 1e-8, reltol = 1e-8, save_everystep = false)
 solution.retcode, size(solution.u[end])
 ```
 
@@ -171,7 +171,7 @@ end
 f = SciMLBase.ODEFunction(pendulum!; mass_matrix = Diagonal([1.0, 1, 1, 1, 0]))
 original = SciMLBase.ODEProblem(f, [1.0, 0, 0, 0, 0], (0.0, 10.0), [9.8, 1.0])
 problem = CasADiCodegen.traced_problem("pendulum", original; states = [:x, :dx, :y, :dy, :T])
-solution = SciMLBase.solve(problem, Rodas5P(); abstol = 1e-8, reltol = 1e-8)
+solution = solve(problem, Rodas5P(); abstol = 1e-8, reltol = 1e-8)
 problem.f.mass_matrix == f.mass_matrix, solution[:x][end]^2 + solution[:y][end]^2
 ```
 
@@ -189,7 +189,7 @@ using NonlinearSolve: NewtonRaphson
 circle(u, p) = [u[1]^2 + u[2]^2 - p[1], u[1] - u[2]]
 original = SciMLBase.NonlinearProblem(circle, [1.0, 0.5], [2.0])
 problem = CasADiCodegen.traced_problem("circle", original)
-SciMLBase.solve(problem, NewtonRaphson()).u
+solve(problem, NewtonRaphson()).u
 ```
 
 The generated functions are in place whatever the form of the original, unless the initial

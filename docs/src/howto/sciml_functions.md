@@ -17,7 +17,7 @@ import SciMLBase
 u, k, t = SX.sym("u", 2), SX.sym("k"), SX.sym("t")
 rhs = CasadiFunction("rhs", [u, k, t], [vcat(u[2], -k * u[1])])     # also f(u) and f(u, p)
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(rhs), [1.0, 0.0], (0.0, pi), [4.0])
-SciMLBase.solve(problem, Vern9(); abstol = 1e-12, reltol = 1e-12).u[end]
+solve(problem, Vern9(); abstol = 1e-12, reltol = 1e-12).u[end]
 ```
 
 ## Other problems
@@ -30,7 +30,7 @@ using SimpleNonlinearSolve: SimpleNewtonRaphson
 z, q = SX.sym("z", 2), SX.sym("q")
 residual = CasadiFunction("r", [z, q], [vcat(z[1]^2 + z[2]^2 - q, z[1] - z[2])])   # also f(z)
 problem = SciMLBase.NonlinearProblem(SciMLBase.NonlinearFunction(residual), [1.0, 0.5], [2.0])
-SciMLBase.solve(problem, SimpleNewtonRaphson(); abstol = 1e-12).u
+solve(problem, SimpleNewtonRaphson(); abstol = 1e-12).u
 ```
 
 For an optimization problem, give the objective and, optionally, a vector of
@@ -47,7 +47,7 @@ problem = SciMLBase.OptimizationProblem(f, [0.0, 0.0], [1.0]; lcons = [1.0], uco
 using OptimizationIpopt: IpoptOptimizer
 
 ipopt = IpoptOptimizer(additional_options = Dict{String,Any}("print_level" => 0, "sb" => "yes"))
-SciMLBase.solve(problem, ipopt).u
+solve(problem, ipopt).u
 ```
 
 `OptimizationProblem(opti)` converts a problem of the `Opti` stack of CasADi, with its
@@ -60,7 +60,7 @@ minimize(opti, (w[1] - a)^2 + w[2]^2)
 subject_to(opti, w[1] + w[2] >= 1)
 casadi.set_value(opti, a, 0.25)
 problem = SciMLBase.OptimizationProblem(opti; sparse = true)
-SciMLBase.solve(problem, ipopt).u
+solve(problem, ipopt).u
 ```
 
 | Constructor | Generated functions |
@@ -123,7 +123,7 @@ x, v = SX.sym("x"), SX.sym("v")
 oscillator = CasadiFunction("oscillator", [vcat(x, v), k, t], [vcat(v, -k * x), (v^2 + k * x^2) / 2],
                             ["u", "k", "t"], ["du", "energy"])
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(oscillator), [1.0, 0.0], (0.0, pi), [4.0])
-solution = SciMLBase.solve(problem, Vern9(); abstol = 1e-12, reltol = 1e-12)
+solution = solve(problem, Vern9(); abstol = 1e-12, reltol = 1e-12)
 solution[:x][end], solution[:energy][end], SciMLBase.remake(problem; p = [:k => 9.0]).p
 ```
 

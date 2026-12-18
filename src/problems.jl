@@ -434,7 +434,7 @@ function solver_integrator(callee::casadi.Function)
     m > 0 && (equations["p"] = parameters)
     mass = model.nz == 0 ? Float64[] : [ones(model.nx); zeros(model.nz); ones(model.nq)]
     options = (; model.tolerances..., solver.options...)
-    arc = Front.integrator(casadi.name(callee) * "_arc", solver.alg, equations; adjoint = nadj > 0, mass, nonsmooth = :ignore, options...)
+    arc = integrator(casadi.name(callee) * "_arc", solver.alg, equations; adjoint = nadj > 0, mass, nonsmooth = :ignore, options...)
     inputs = MX[MX.sym(casadi.name_in(callee, i), casadi.size1_in(callee, i), casadi.size2_in(callee, i) ÷ (1 + outer)) for i in 0:casadi.n_in(callee)-1]
     outer == 0 && nadj == 0 && (inputs = input_symbols(callee))
     dense(i) = casadi.vec(casadi.densify(inputs[i]))
@@ -517,7 +517,7 @@ function solver_rootfinder(callee::casadi.Function)
     solver = selected_solver(callee, casadi.class_name(callee) == "Newton" ? :none : :nonlinear)
     solver === nothing && return nothing
     model = rootfinder_model(callee)
-    finder = Front.rootfinder(model.name * "_root", solver.alg, residual_function(model); solver.options...)
+    finder = rootfinder(model.name * "_root", solver.alg, residual_function(model); solver.options...)
     inputs = input_symbols(callee)
     others = vertcat(MX[nonzero_column(inputs[i+1]) for i in 0:length(inputs)-1 if i != model.iin])
     root = finder(nonzero_column(inputs[model.iin+1]), others)

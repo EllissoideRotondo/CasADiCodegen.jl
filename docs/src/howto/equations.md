@@ -84,7 +84,7 @@ symbol, or its name, to a value; `dx` is a state here:
 
 ```@example equations
 problem = SciMLBase.ODEProblem(second_order, [x => 1.0, :dx => 0.0], (0.0, 10.0), [m => 1.0, k => 4.0, c => 0.5])
-solution = SciMLBase.solve(problem, Tsit5())
+solution = solve(problem, Tsit5())
 solution[:x][end], solution[:ddx][end]
 ```
 

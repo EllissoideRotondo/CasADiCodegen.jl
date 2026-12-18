@@ -76,7 +76,7 @@ values go to ``x_0`` and ``\dot{x}_0``, and the higher coefficients start at zer
 
 ```@example perturbation
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(freefall), [0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 3.0))
-hierarchy = SciMLBase.solve(problem, Tsit5(); abstol = 1e-10, reltol = 1e-10)
+hierarchy = solve(problem, Tsit5(); abstol = 1e-10, reltol = 1e-10)
 hierarchy[[:x_0, :x_1, :x_2]][end]
 ```
 
@@ -89,7 +89,7 @@ X, e, t = SX.sym("X", 2), SX.sym("e"), SX.sym("t")
 full = CasadiFunction("full", [X, e, t], [vcat(X[2], -(1 + e * X[1])^(-2))])
 full_problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(full), [0.0, 1.0], (0.0, 3.0), [0.0])
 series_at(ε) = sum(ε^k * hierarchy[Symbol("x_", k)][end] for k in 0:2)
-direct_at(ε) = SciMLBase.solve(SciMLBase.remake(full_problem; p = [ε]), Tsit5(); abstol = 1e-10, reltol = 1e-10)[1, end]
+direct_at(ε) = solve(SciMLBase.remake(full_problem; p = [ε]), Tsit5(); abstol = 1e-10, reltol = 1e-10)[1, end]
 [(ε, series_at(ε), direct_at(ε)) for ε in (0.01, 0.1, 0.3, 1.0)]
 ```
 
@@ -137,7 +137,7 @@ We solve the hierarchy up to ``t = 50``:
 ```@example perturbation
 oscillator, _ = perturbation_model("oscillator", (x, v, ε) -> -2ε * v - x, 2)
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(oscillator), [0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 50.0))
-hierarchy = SciMLBase.solve(problem, Tsit5(); abstol = 1e-10, reltol = 1e-10)
+hierarchy = solve(problem, Tsit5(); abstol = 1e-10, reltol = 1e-10)
 exact(t, ε) = exp(-ε * t) * sin(sqrt(1 - ε^2) * t) / sqrt(1 - ε^2)
 series_at(t, ε) = (u = hierarchy(t); u[1] + ε * u[2] + ε^2 * u[3])
 [(t, series_at(t, 0.1), exact(t, 0.1)) for t in (pi / 2, 5pi / 2, 50.0)]

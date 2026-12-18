@@ -6,8 +6,9 @@ import JET
 @testset "Aqua" begin
     # The solves of a traced matrix by a vector are ambiguous with the solves of the
     # structured matrices of LinearAlgebra, such as `Diagonal`, whose element type is
-    # left open there; a traced model builds a plain matrix.
-    Aqua.test_all(CasADiCodegen; ambiguities = (exclude = [Base.:\],))
+    # left open there; a traced model builds a plain matrix. `solve` of CommonSolve.jl has
+    # methods for the types of CasADi, which CasADiNative.jl does not define.
+    Aqua.test_all(CasADiCodegen; ambiguities = (exclude = [Base.:\],), piracies = (treat_as_own = [CasADiCodegen.solve],))
 end
 
 @testset "ExplicitImports" begin

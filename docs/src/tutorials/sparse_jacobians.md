@@ -99,7 +99,7 @@ The problem takes the state as `vec(u0)`, and FBDF factorizes a sparse matrix:
 using OrdinaryDiffEqBDF: FBDF
 
 problem = SciMLBase.ODEProblem(f, vec(u0), (0.0, 11.5), p)
-solution = SciMLBase.solve(problem, FBDF(); save_everystep = false)
+solution = solve(problem, FBDF(); save_everystep = false)
 solution.retcode
 ```
 
@@ -107,7 +107,7 @@ The original problem, solved with a Jacobian from automatic differentiation of t
 loop, reaches the same state within the default tolerances:
 
 ```@example bruss
-reference = SciMLBase.solve(original, FBDF(); save_everystep = false)
+reference = solve(original, FBDF(); save_everystep = false)
 maximum(abs, vec(reference.u[end]) - solution.u[end])
 ```
 
@@ -120,7 +120,7 @@ evaluates the right side on dual numbers once per color:
 ```@example bruss
 f_pattern = SciMLBase.ODEFunction(rhs; jac = false, paramjac = false, jac_prototype = f.jac_prototype)
 problem_pattern = SciMLBase.ODEProblem(f_pattern, vec(u0), (0.0, 11.5), p)
-solution_pattern = SciMLBase.solve(problem_pattern, FBDF(); save_everystep = false)
+solution_pattern = solve(problem_pattern, FBDF(); save_everystep = false)
 maximum(abs, solution_pattern.u[end] - solution.u[end])
 ```
 

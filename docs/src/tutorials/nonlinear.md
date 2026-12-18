@@ -40,7 +40,7 @@ using SimpleNonlinearSolve: SimpleNewtonRaphson
 
 f = SciMLBase.NonlinearFunction(lorenz)
 problem = SciMLBase.NonlinearProblem(f, [1.0, 0.0, 0.0], [10.0, 26.0, 8 / 3])
-solution = SciMLBase.solve(problem, SimpleNewtonRaphson())
+solution = solve(problem, SimpleNewtonRaphson())
 solution.retcode, solution.u
 ```
 
@@ -64,7 +64,7 @@ name-value pairs. For ``\rho > 1`` there are two more steady states,
 
 ```@example nonlinear
 convection = SciMLBase.remake(problem; u0 = [:x => 10.0, :y => 10.0, :z => 20.0])
-solution = SciMLBase.solve(convection, SimpleNewtonRaphson())
+solution = solve(convection, SimpleNewtonRaphson())
 solution[:x], solution[:z]
 ```
 
@@ -72,7 +72,7 @@ The parameters are an argument of the generated code, so a new ``\rho`` needs no
 build:
 
 ```@example nonlinear
-solution = SciMLBase.solve(SciMLBase.remake(convection; p = [:ρ => 28.0]), SimpleNewtonRaphson())
+solution = solve(SciMLBase.remake(convection; p = [:ρ => 28.0]), SimpleNewtonRaphson())
 solution[[:x, :y, :z]]
 ```
 
@@ -108,7 +108,7 @@ finds the lower of the two solutions for ``\lambda = 1``:
 
 ```@example nonlinear
 problem = SciMLBase.NonlinearProblem(f, zeros(n), [1.0])
-solution = SciMLBase.solve(problem, SimpleNewtonRaphson())
+solution = solve(problem, SimpleNewtonRaphson())
 solution.retcode, solution.u
 ```
 
@@ -125,7 +125,7 @@ using StaticArrays: SVector
 
 f = SciMLBase.NonlinearFunction(lorenz; inplace = false)
 problem = SciMLBase.NonlinearProblem(f, SVector(10.0, 10.0, 20.0), SVector(10.0, 26.0, 8 / 3))
-solution = SciMLBase.solve(problem, SimpleNewtonRaphson())
+solution = solve(problem, SimpleNewtonRaphson())
 solution.u
 ```
 

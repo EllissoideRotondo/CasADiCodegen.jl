@@ -93,7 +93,7 @@ symbol, or its name, to a value:
 
 ```@example dae
 problem = SciMLBase.ODEProblem(rc, [capacitor.v => 0.0], (0.0, 10.0), [R => 2.0, Cap => 1.0, V => 1.0])
-solution = SciMLBase.solve(problem, Rodas5P(); abstol = 1e-8, reltol = 1e-8)
+solution = solve(problem, Rodas5P(); abstol = 1e-8, reltol = 1e-8)
 solution[:capacitor_v][end], solution[:resistor_i][end]
 ```
 
@@ -141,7 +141,7 @@ spring makes the problem stiff:
 ```@example dae
 start = [pos[1] => 1.0, pos[2] => -1.0, D(pos[1]) => 0.0, D(pos[2]) => 0.0]
 problem = SciMLBase.ODEProblem(spring_mass, start, (0.0, 3.0), [m => 1.0, k => 1e4, l => 1.0])
-solution = SciMLBase.solve(problem, Rodas5P())
+solution = solve(problem, Rodas5P())
 extrema(solution[:spring_x])
 ```
 
@@ -184,7 +184,7 @@ measures how far the solution drifts from the invariants:
 ```@example dae
 start = [x => 1.0, D(x) => 0.0, y => 0.0, D(y) => 0.0, T => 0.0]
 problem = SciMLBase.ODEProblem(pendulum, start, (0.0, 10.0), [g => 9.8, L => 1.0])
-solution = SciMLBase.solve(problem, Rodas5P(); abstol = 1e-8, reltol = 1e-8)
+solution = solve(problem, Rodas5P(); abstol = 1e-8, reltol = 1e-8)
 column(v) = vcat(v...)
 residuals = CasadiFunction("residuals", [column(unknowns(pendulum)), column(parameters(pendulum))], [invariants(pendulum)])
 drift(solution) = maximum(u -> maximum(abs, Matrix(residuals(u, solution.prob.p))), solution.u)
@@ -201,7 +201,7 @@ deviation decays as `exp(γ t)`:
 stabilized = System([D(D(x)) ~ T * x, D(D(y)) ~ T * y - g, x^2 + y^2 ~ L^2], t; parameters = [g, L],
                     name = "pendulum", baumgarte_pole = -5.0)
 problem = SciMLBase.ODEProblem(stabilized, start, (0.0, 10.0), [g => 9.8, L => 1.0])
-drift(SciMLBase.solve(problem, Rodas5P(); abstol = 1e-8, reltol = 1e-8))
+drift(solve(problem, Rodas5P(); abstol = 1e-8, reltol = 1e-8))
 ```
 
 The drift is a few times smaller over ten seconds; over 100 seconds it is about `5e-6`

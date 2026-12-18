@@ -186,7 +186,7 @@ julia> g([3.0, 4.0])
 ([9.0, 16.0], [6.0 0.0; 0.0 8.0])
 ```
 """
-function Front.callback(f, name::AbstractString, sizes_in::Tuple, sizes_out::Tuple; jacobian = nothing, options...)
+function callback(f, name::AbstractString, sizes_in::Tuple, sizes_out::Tuple; jacobian = nothing, options...)
     shapes_in = Tuple{Vararg{Int}}[shape(s) for s in sizes_in]
     shapes_out = Tuple{Vararg{Int}}[shape(s) for s in sizes_out]
     julia_function(f, String(name), length(shapes_in), shapes_in, shapes_out, jacobian; options...)

@@ -35,7 +35,7 @@ A bounce is a `ContinuousCallback` at a root of the height that reverses the vel
 
 ```@example events
 bounce = SciMLBase.ContinuousCallback((u, t, integ) -> u[1], integ -> (integ.u[2] = -integ.u[2]))
-solution = SciMLBase.solve(problem, Tsit5(); callback = bounce, abstol = 1e-10, reltol = 1e-10)
+solution = solve(problem, Tsit5(); callback = bounce, abstol = 1e-10, reltol = 1e-10)
 minimum(solution[1, :])
 ```
 

@@ -65,7 +65,7 @@ reproducible:
 
 ```@example sde
 problem = SciMLBase.SDEProblem(drift, noise, u0, (0.0, 100.0), parameters; noise = WienerProcess(0.0, 0.0, 0.0))
-solution = SciMLBase.solve(problem, SRIW1(); seed = 1)
+solution = solve(problem, SRIW1(); seed = 1)
 solution.retcode, solution.u[end]
 ```
 
@@ -80,7 +80,7 @@ problem has one Wiener process per state:
 
 ```@example sde
 problem = SciMLBase.SDEProblem(drift, noise, u0, (0.0, 100.0), parameters)
-solution = SciMLBase.solve(problem, SRIW1(); seed = 1)
+solution = solve(problem, SRIW1(); seed = 1)
 solution.u[end]
 ```
 
@@ -115,7 +115,7 @@ accepts only diagonal and scalar noise, so we take `LambaEM`, the adaptive
 Euler-Maruyama method:
 
 ```@example sde
-solution = SciMLBase.solve(problem, LambaEM(); seed = 1)
+solution = solve(problem, LambaEM(); seed = 1)
 solution.retcode, solution.u[end]
 ```
 
@@ -138,7 +138,7 @@ uncorrelated noise:
 ```@example sde
 problem = SciMLBase.SDEProblem(drift, noise, u0, (0.0, 10.0), parameters)
 ensemble = SciMLBase.EnsembleProblem(problem)
-paths = SciMLBase.solve(ensemble, SRIW1(), SciMLBase.EnsembleSerial(); trajectories = 1000,
+paths = solve(ensemble, SRIW1(), SciMLBase.EnsembleSerial(); trajectories = 1000,
                         seed = 1, saveat = [1.0, 5.0, 10.0])
 final_x = [path[:x][end] for path in paths.u]
 mean(final_x), std(final_x), std(final_x) / sqrt(length(final_x))

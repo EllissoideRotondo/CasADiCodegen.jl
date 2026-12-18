@@ -90,7 +90,7 @@ Newton's method needs a guess with the right sequence of switches:
 
 ```@example bang
 problem = SciMLBase.NonlinearProblem(SciMLBase.NonlinearFunction(shoot), [-1.0, -1.5])
-solution = SciMLBase.solve(problem, SimpleNewtonRaphson(); abstol = 1e-10)
+solution = solve(problem, SimpleNewtonRaphson(); abstol = 1e-10)
 solution.retcode, maximum(abs, solution.u - exact)
 ```
 
@@ -98,7 +98,7 @@ From the guess `[-2.0, -3.0]`, Newton's method meets a singular Jacobian:
 
 ```@example bang
 try
-    SciMLBase.solve(SciMLBase.remake(problem; u0 = [-2.0, -3.0]), SimpleNewtonRaphson(); abstol = 1e-10)
+    solve(SciMLBase.remake(problem; u0 = [-2.0, -3.0]), SimpleNewtonRaphson(); abstol = 1e-10)
 catch err
     typeof(err)
 end
@@ -128,7 +128,7 @@ method converges at the width 1 but not at 0.1:
 smooth_problem = SciMLBase.NonlinearProblem(SciMLBase.NonlinearFunction(shoot_smooth), [-2.0, -3.0], [1.0])
 function direct(width)
     try
-        SciMLBase.solve(SciMLBase.remake(smooth_problem; p = [width]), SimpleNewtonRaphson(); abstol = 1e-10).retcode
+        solve(SciMLBase.remake(smooth_problem; p = [width]), SimpleNewtonRaphson(); abstol = 1e-10).retcode
     catch err
         typeof(err)
     end
@@ -153,7 +153,7 @@ at a nonzero rate and the odd symmetry of ``\tanh`` cancels the first-order erro
 The smoothed root at a moderate width is a good guess for the switched model:
 
 ```@example bang
-refined = SciMLBase.solve(SciMLBase.remake(problem; u0 = Dict(path)[0.1].u), SimpleNewtonRaphson(); abstol = 1e-10)
+refined = solve(SciMLBase.remake(problem; u0 = Dict(path)[0.1].u), SimpleNewtonRaphson(); abstol = 1e-10)
 refined.retcode, maximum(abs, refined.u - exact)
 ```
 

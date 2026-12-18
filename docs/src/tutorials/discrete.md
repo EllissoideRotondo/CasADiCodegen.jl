@@ -70,7 +70,7 @@ We start with 990 susceptible and 10 infected people and take 100 steps:
 
 ```@example discrete
 problem = SciMLBase.DiscreteProblem(sir, [990.0, 10.0, 0.0], (0.0, 100.0), [0.05, 10.0, 0.25, 0.1])
-solution = SciMLBase.solve(problem, FunctionMap())
+solution = solve(problem, FunctionMap())
 solution.u[end]
 ```
 
@@ -89,7 +89,7 @@ free of allocations:
 ```@example discrete
 static = SciMLBase.DiscreteProblem(sir, SVector(990.0, 10.0, 0.0), (0.0, 100.0), SVector(0.05, 10.0, 0.25, 0.1);
                                    inplace = false)
-SciMLBase.solve(static, FunctionMap()).u[end]
+solve(static, FunctionMap()).u[end]
 ```
 
 ## Several past values
@@ -101,7 +101,7 @@ recursion needs:
 ```@example discrete
 older, newer = SX.sym("older"), SX.sym("newer")
 fibonacci = CasadiFunction("fibonacci", [vcat(older, newer)], [vcat(newer, older + newer)])
-series = SciMLBase.solve(SciMLBase.DiscreteProblem(fibonacci, [1.0, 1.0], (0.0, 10.0)), FunctionMap())
+series = solve(SciMLBase.DiscreteProblem(fibonacci, [1.0, 1.0], (0.0, 10.0)), FunctionMap())
 series[:newer]
 ```
 
@@ -147,7 +147,7 @@ solves ``F(u, u_0, p, t_0) = 0`` before the first step and saves ``u`` in place 
 satisfy the algebraic equation, as ``e = -1`` does:
 
 ```@example discrete
-path = SciMLBase.solve(implicit, IDSolve(); dt = 0.1, adaptive = false, initializealg = SciMLBase.NoInit())
+path = solve(implicit, IDSolve(); dt = 0.1, adaptive = false, initializealg = SciMLBase.NoInit())
 path[:y][1:4], path[:e][end]
 ```
 

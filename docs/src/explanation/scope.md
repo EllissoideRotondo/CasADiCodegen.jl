@@ -58,6 +58,23 @@ package is refused at build time with a message that names the function and the 
 | `conic` with cone constraints; other classes such as a Functional Mock-up Unit (FMU) | None |
 | Matrix 2-norm without expansion | None: CasADi cannot evaluate it either |
 
+## Additions to the front end
+
+`using CasADiCodegen` gives the exported names of CasADiNative.jl, with these changes:
+
+- `solve` is the function of CommonSolve.jl, which the SciML packages also export, with
+  methods for an `Opti`, a linear solver and a linear system whose matrix is an `SX`, `MX`
+  or `DM`. A linear system whose matrix is a Julia array takes `casadi.solve`.
+- `integrator`, `rootfinder` and `callback` are functions of the package that take a
+  SciML algorithm or a Julia function, and pass every other call to CasADi.
+- Julia arrays of symbols join concatenations and arithmetic, broadcasting applies to
+  operands of different shapes and into Julia arrays, and symbolic matrices iterate and
+  sum along a dimension. These are methods of Base and LinearAlgebra for the types of
+  CasADiNative.jl, which depend on internal functions of CasADiNative.jl 0.2.
+- `SparseMatrixCSC` of a `Sparsity`, `ODEProblem` of a `DaeBuilder` and
+  `OptimizationProblem` of an `Opti` are methods of SparseArrays.jl and SciMLBase.jl for
+  the types of CasADi, defined when those packages are loaded.
+
 ## Differences from CasADi
 
 - The `newton` rootfinder ignores the option `constraints`, which the Newton method of

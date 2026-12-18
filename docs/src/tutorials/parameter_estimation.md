@@ -99,7 +99,7 @@ using OptimizationIpopt: IpoptOptimizer
 
 quiet = Dict{String,Any}("print_level" => 0, "sb" => "yes")
 lbfgs = IpoptOptimizer(; hessian_approximation = "limited-memory", additional_options = quiet)
-solution = SciMLBase.solve(problem, lbfgs)
+solution = solve(problem, lbfgs)
 solution.u
 ```
 
@@ -119,7 +119,7 @@ iterations:
 ```@example estimation
 f_exact = SciMLBase.OptimizationFunction(objective)
 problem_exact = SciMLBase.OptimizationProblem(f_exact, [1.2, 0.8, 2.5, 0.8], data; lb = fill(0.1, 4), ub = fill(3.0, 4))
-solution_exact = SciMLBase.solve(problem_exact, IpoptOptimizer(; additional_options = quiet))
+solution_exact = solve(problem_exact, IpoptOptimizer(; additional_options = quiet))
 solution_exact.u, solution_exact.stats.iterations
 ```
 
@@ -153,7 +153,7 @@ function dgdu!(out, u, p, t, i)
     return nothing
 end
 
-forward = SciMLBase.solve(ode, Vern9(); abstol = 1e-10, reltol = 1e-10)
+forward = solve(ode, Vern9(); abstol = 1e-10, reltol = 1e-10)
 _, ∇sciml = adjoint_sensitivities(forward, Vern9(); t = times, dgdu_discrete = dgdu!,
                                   sensealg = InterpolatingAdjoint(autojacvec = false), abstol = 1e-10, reltol = 1e-10)
 maximum(abs, vec(∇sciml) - ∇loss) / maximum(abs, ∇loss)
@@ -171,7 +171,7 @@ side computes with the dual numbers of ForwardDiff.jl:
 import ForwardDiff
 
 function sciml_loss(θ, (problem, data))
-    solution = SciMLBase.solve(SciMLBase.remake(problem; p = θ), Vern9(); saveat = times, abstol = 1e-10, reltol = 1e-10)
+    solution = solve(SciMLBase.remake(problem; p = θ), Vern9(); saveat = times, abstol = 1e-10, reltol = 1e-10)
     sum(abs2, Array(solution) .- data) / length(data)
 end
 
@@ -206,7 +206,7 @@ the gradient above:
 ```@example estimation
 function partial_loss(θ, (problem, set, data))
     u0, p = set(problem, θ)
-    solution = SciMLBase.solve(SciMLBase.remake(problem; u0, p), Vern9(); saveat = times, abstol = 1e-10, reltol = 1e-10)
+    solution = solve(SciMLBase.remake(problem; u0, p), Vern9(); saveat = times, abstol = 1e-10, reltol = 1e-10)
     sum(abs2, Array(solution) .- data) / length(data)
 end
 
@@ -249,7 +249,7 @@ import Optimization
 
 f_forward = SciMLBase.OptimizationFunction(sciml_loss, Optimization.AutoForwardDiff())
 problem_forward = SciMLBase.OptimizationProblem(f_forward, [1.2, 0.8, 2.5, 0.8], (ode, data); lb = fill(0.1, 4), ub = fill(3.0, 4))
-solution_forward = SciMLBase.solve(problem_forward, lbfgs)
+solution_forward = solve(problem_forward, lbfgs)
 maximum(abs, solution_forward.u - solution.u), solution_forward.stats.iterations
 ```
 

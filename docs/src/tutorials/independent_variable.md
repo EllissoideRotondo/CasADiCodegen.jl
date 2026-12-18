@@ -55,7 +55,7 @@ g, v = SX.sym("g"), SX.sym("v")
 z, dz = change_independent_variable(vcat(x, y, vy), vcat(v, vy, -g), 1, t)
 ball = CasadiFunction("ball", [z, vcat(g, v), x], [dz])
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(ball), [0.0, 8.0, 0.0], (0.0, 10.0), [9.81, 8.0])
-solution = SciMLBase.solve(problem, Tsit5())
+solution = solve(problem, Tsit5())
 solution[[:y, :t]][end]
 ```
 
@@ -67,7 +67,7 @@ needs a `ContinuousCallback` that stops the solver where ``x`` reaches 10 m:
 in_time = CasadiFunction("ball_t", [vcat(x, y, vy), vcat(g, v), t], [vcat(v, vy, -g)])
 stop = SciMLBase.ContinuousCallback((u, t, integrator) -> u[1] - 10, SciMLBase.terminate!)
 problem_t = SciMLBase.ODEProblem(SciMLBase.ODEFunction(in_time), [0.0, 0.0, 8.0], (0.0, 5.0), [9.81, 8.0])
-solution_t = SciMLBase.solve(problem_t, Tsit5(); callback = stop)
+solution_t = solve(problem_t, Tsit5(); callback = stop)
 solution_t.t[end], solution_t[:y][end]
 ```
 
@@ -99,7 +99,7 @@ dΩ = vcat((-3 * (1 + w[k]) * da / a * Ωs[k] for k in 1:3)...)
 friedmann = CasadiFunction("friedmann", [vcat(Ωs, a)], [vcat(dΩ, da)])
 today = [5e-5, 0.3, 1 - 5e-5 - 0.3, 1.0]                  # Ω_r, Ω_m, Ω_Λ, a
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(friedmann), today, (0.0, -3.3))
-solution = with_logger(() -> SciMLBase.solve(problem, Tsit5(); reltol = 1e-5), NullLogger())
+solution = with_logger(() -> solve(problem, Tsit5(); reltol = 1e-5), NullLogger())
 solution.retcode, solution.t[end]
 ```
 
@@ -122,7 +122,7 @@ empty column `SX(0, 1)` holds their place:
 ```@example ivar
 friedmann_b = CasadiFunction("friedmann_b", [z, SX(0, 1), b], [dz_b])
 problem_b = SciMLBase.ODEProblem(SciMLBase.ODEFunction(friedmann_b), [today[1:3]; 0.0], (0.0, -15.0))
-solution_b = SciMLBase.solve(problem_b, Tsit5(); reltol = 1e-8)
+solution_b = solve(problem_b, Tsit5(); reltol = 1e-8)
 solution_b.retcode, solution_b.t[end]
 ```
 

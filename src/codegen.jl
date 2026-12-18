@@ -3,9 +3,8 @@
 
 Everything that this package adds to the CasADi front end.
 
-It is a separate module because the front end shadows 44 names of `Base`
-inside `CasADiCodegen` (`all`, `sum`, `sin`, `zeros`, ...). Inside `Codegen` those
-names keep their ordinary meaning.
+It holds the code generation, the solvers of generated code, tracing and the array
+behavior of CasADi matrices; `CasADiCodegen` imports its public names.
 """
 module Codegen
 
@@ -47,6 +46,7 @@ const SX = casadi.SX
 const MX = casadi.MX
 
 include("contracts.jl")
+include("front_end.jl")
 include("operations.jl")
 include("algorithm.jl")
 include("read_algorithm.jl")

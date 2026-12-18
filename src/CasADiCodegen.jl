@@ -11,8 +11,16 @@ plain Julia code.
 module CasADiCodegen
 
 import CasADiNative
-using CasADiNative
-using CasADiNative: MX, SX, jacobian
+# The exported names of CasADiNative.jl that `using CasADiCodegen` gives unchanged. `solve` is
+# the function of CommonSolve.jl, and `integrator`, `rootfinder` and `callback` are functions of
+# this package that pass other calls to CasADi.
+using CasADiNative: Callback, CodeGenerator, DM, MX, Opti, SX, Sparsity, StringDeserializer, StringSerializer, blockcat, bounded, casadi_deserialize,
+    casadi_serialize, codegen, conic, cross, deserialization_context, det, diagcat, dot, encode, external, factory, generate,
+    generate_dependencies, gradient, hessian, interpolant, jacobian, jtimes, minimize, mtimes, nlpsol, norm, pack, parameter,
+    qpsol, repmat, save, serialization_context, set_initial, simplify, solver, subject_to, substitute, sum1, sum2, sym,
+    tangent, tr, unpack, value, variable, veccat
+import CommonSolve
+using CommonSolve: solve
 import LinearAlgebra
 using PrecompileTools: @compile_workload
 
@@ -25,21 +33,19 @@ Python name, such as `casadi.sumsqr`, `casadi.set_value` and `casadi.integrator`
 const casadi = CasADiNative.casadi
 const Function = CasADiNative.Function
 const CasadiFunction = casadi.Function
+# The dense matrix of an expression, for the extensions.
+const densify = CasADiNative.densify
 
-for name in names(CasADiNative)
-    name === :CasADiNative || @eval export $name
-end
-# The other names of the front end, for qualified access: `CasADiCodegen.densify`. The
-# front end's alias `C` of `casadi` is left out.
-for name in names(CasADiNative; all = true)
-    text = string(name)
-    (isempty(text) || text[1] in ('_', '#', '@') || name in (:eval, :include, :C) || isdefined(@__MODULE__, name)) && continue
-    @eval const $name = CasADiNative.$name
-end
+# The methods of `solve` for the types of CasADi: an `Opti` problem, a linear solver and a
+# linear system with a symbolic or `DM` matrix. A linear system whose matrix is a Julia array
+# takes `casadi.solve`, which keeps every method of CasADi.
+CommonSolve.solve(opti::Union{casadi.Opti,casadi.OptiAdvanced}) = casadi.solve(opti)
+CommonSolve.solve(linsol::casadi.Linsol, args...) = casadi.solve(linsol, args...)
+CommonSolve.solve(A::Union{SX,MX,DM}, b, args...) = casadi.solve(A, b, args...)
 
 include("codegen.jl")
 
-using .Codegen: build_function, generate_julia, instruction_histogram, nan_trace, differentiable, Solvers, Solver,
+using .Codegen: build_function, generate_julia, integrator, rootfinder, callback, instruction_histogram, nan_trace, differentiable, Solvers, Solver,
     Traced, traced, untraced, traced_function, block_triangular_form, linearization, linearization_function, reduce_index,
     initialization_problem, traced_problem, nonsmooth_operations, smooth_step, smooth_sign, smooth_abs, smooth_max, smooth_min,
     smoothed, natural_continuation
@@ -84,7 +90,12 @@ f = casadi_function("f", [x, y], [sin(x) * y, Symbolics.gradient(sin(x) * y, [x,
 """
 function casadi_function end
 
-export build_function, generate_julia, CasadiFunction, casadi_function, casadi
+export build_function, generate_julia, CasadiFunction, casadi_function, casadi, solve, integrator, rootfinder, callback,
+    Callback, CodeGenerator, DM, MX, Opti, SX, Sparsity, StringDeserializer, StringSerializer, blockcat, bounded, casadi_deserialize,
+    casadi_serialize, codegen, conic, cross, deserialization_context, det, diagcat, dot, encode, external, factory, generate,
+    generate_dependencies, gradient, hessian, interpolant, jacobian, jtimes, minimize, mtimes, nlpsol, norm, pack, parameter,
+    qpsol, repmat, save, serialization_context, set_initial, simplify, solver, subject_to, substitute, sum1, sum2, sym,
+    tangent, tr, unpack, value, variable, veccat
 
 include("precompile.jl")
 

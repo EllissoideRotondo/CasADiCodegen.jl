@@ -27,7 +27,7 @@ table = casadi.interpolant("table", "linear", [grid], grid .^ 2)
 x, t = MX.sym("x"), MX.sym("t")
 rhs = CasadiFunction("rhs", [x, MX(0, 1), t], [table(t)])
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(rhs), [0.0], (0.0, 1.0))
-SciMLBase.solve(problem, Tsit5()).u[end], SciMLBase.solve(problem, Tsit5(); tstops = grid).u[end]
+solve(problem, Tsit5()).u[end], solve(problem, Tsit5(); tstops = grid).u[end]
 ```
 
 The generated code holds the grid and the values as constants. The right side has a kink at each grid point, so with the grid as `tstops` the solution
@@ -48,7 +48,7 @@ table = casadi.interpolant("table", "linear", [grid], 1, Dict("inline" => true))
 data = MX.sym("data", length(grid))
 rhs = CasadiFunction("rhs", [x, data, t], [table(t, data)])
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(rhs), [0.0], (0.0, 1.0), grid .^ 2)
-SciMLBase.solve(problem, Tsit5(); tstops = grid).u[end]
+solve(problem, Tsit5(); tstops = grid).u[end]
 ```
 
 The parameter `data` has its own name besides its elements `data_0`, `data_1`, â€¦, so
@@ -57,7 +57,7 @@ The parameter `data` has its own name besides its elements `data_0`, `data_1`, â
 
 ```@example callable
 cubic = SciMLBase.remake(problem; p = [:data => grid .^ 3])
-cubic.f === problem.f, SciMLBase.solve(cubic, Tsit5(); tstops = grid).u[end]
+cubic.f === problem.f, solve(cubic, Tsit5(); tstops = grid).u[end]
 ```
 
 `problem.ps[:data] = grid .^ 3` writes the values in place instead of copying. The
@@ -84,7 +84,7 @@ rhs = CasadiFunction("rhs", [x, vcat(points, data), t], [table(t, points, data)]
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(rhs), [0.0], (0.0, 1.0), [grid; grid .^ 2])
 finer = collect(range(0.0, 1.0; length = length(grid)))
 sine = SciMLBase.remake(problem; p = [:points => finer, :data => sin.(pi .* finer)])
-SciMLBase.solve(sine, Tsit5(); tstops = finer).u[end]
+solve(sine, Tsit5(); tstops = finer).u[end]
 ```
 
 The difference from ``2/\pi`` is the error of the trapezoidal rule. CasADi takes a grid
@@ -99,7 +99,7 @@ the solver needs no `tstops`. Through ``t_k^2`` it is ``t^2`` itself, and
 ```@example callable
 smooth = casadi.interpolant("smooth", "bspline", [grid], grid .^ 2)
 rhs = CasadiFunction("rhs", [x, MX(0, 1), t], [smooth(t)])
-SciMLBase.solve(SciMLBase.ODEProblem(SciMLBase.ODEFunction(rhs), [0.0], (0.0, 1.0)), Tsit5()).u[end]
+solve(SciMLBase.ODEProblem(SciMLBase.ODEFunction(rhs), [0.0], (0.0, 1.0)), Tsit5()).u[end]
 ```
 
 A B-spline can also take its values as an argument, with
@@ -119,7 +119,7 @@ spline = DataInterpolations.CubicSpline(grid .^ 2, grid)
 interpolation = callback(s -> SVector(spline(s[1])), "spline", (1,), (1,);
                          jacobian = s -> SMatrix{1,1}(DataInterpolations.derivative(spline, s[1])))
 rhs = CasadiFunction("rhs", [x, MX(0, 1), t], [interpolation(t)])
-SciMLBase.solve(SciMLBase.ODEProblem(SciMLBase.ODEFunction(rhs), [0.0], (0.0, 1.0)), Tsit5()).u[end]
+solve(SciMLBase.ODEProblem(SciMLBase.ODEFunction(rhs), [0.0], (0.0, 1.0)), Tsit5()).u[end]
 ```
 
 The interpolation object is part of the Julia function, so new data need a new

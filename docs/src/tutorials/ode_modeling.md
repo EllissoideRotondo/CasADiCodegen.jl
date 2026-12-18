@@ -25,7 +25,7 @@ import SciMLBase
 x, τ, t = SX.sym("x"), SX.sym("τ"), SX.sym("t")
 lag = CasadiFunction("lag", [x, τ, t], [(1 - x) / τ])
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(lag), [0.0], (0.0, 10.0), [3.0])
-solution = SciMLBase.solve(problem, Tsit5())
+solution = solve(problem, Tsit5())
 solution(0:2:10)
 ```
 
@@ -39,7 +39,7 @@ name:
 
 ```@example ode
 problem2 = SciMLBase.remake(problem; u0 = [:x => 0.5], p = [:τ => 1 / 3])
-solution2 = SciMLBase.solve(problem2, Tsit5())
+solution2 = solve(problem2, Tsit5())
 solution2[:x][end]
 ```
 
@@ -58,7 +58,7 @@ after the outputs name the arguments and the results:
 rhs = (1 - x) / τ
 lag = CasadiFunction("lag", [x, τ, t], [rhs, rhs], ["x", "τ", "t"], ["dx", "RHS"])
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(lag), [0.0], (0.0, 10.0), [3.0])
-solution = SciMLBase.solve(problem, Tsit5())
+solution = solve(problem, Tsit5())
 solution[:RHS][end]
 ```
 
@@ -77,7 +77,7 @@ also return it as an observed variable:
 input = sin(t)
 lag_sin = CasadiFunction("lag_sin", [x, τ, t], [(input - x) / τ, input], ["x", "τ", "t"], ["dx", "f"])
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(lag_sin), [0.0], (0.0, 10.0), [3.0])
-solution = SciMLBase.solve(problem, Tsit5())
+solution = solve(problem, Tsit5())
 solution[[:x, :f]][end]
 ```
 
@@ -101,7 +101,7 @@ x, τ, t = MX.sym("x"), MX.sym("τ"), MX.sym("t")
 input = table(t)
 lag_table = CasadiFunction("lag_table", [x, τ, t], [(input - x) / τ, input], ["x", "τ", "t"], ["dx", "f"])
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(lag_table), [0.0], (0.0, 10.0), [0.75])
-solution = SciMLBase.solve(problem, Tsit5(); tstops = 1:9)
+solution = solve(problem, Tsit5(); tstops = 1:9)
 solution[[:x, :f]][end]
 ```
 
@@ -126,7 +126,7 @@ lag_2 = first_order_lag("lag_2", lag_1.x)
 connected = CasadiFunction("connected", [vcat(lag_1.x, lag_2.x), vcat(lag_1.τ, lag_2.τ), t],
                            [vcat(lag_1.dx, lag_2.dx)])
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(connected), [-0.5, 1.0], (0.0, 10.0), [2.0, 4.0])
-solution = SciMLBase.solve(problem, Tsit5())
+solution = solve(problem, Tsit5())
 solution[:lag_2_x][end]
 ```
 
@@ -154,7 +154,7 @@ using OrdinaryDiffEqRosenbrock: Rodas5P
 
 f_sparse = SciMLBase.ODEFunction(connected; sparse = true)
 problem = SciMLBase.ODEProblem(f_sparse, [-0.5, 1.0], (0.0, 10.0), [2.0, 4.0])
-solution = SciMLBase.solve(problem, Rodas5P())
+solution = solve(problem, Rodas5P())
 f_sparse.jac_prototype
 ```
 
@@ -180,7 +180,7 @@ lorenz = CasadiFunction("lorenz", [vcat(x, vx, y, z), vcat(σ, ρ, β), t],
                         [vcat(vx, σ * (y - x), x * (ρ - z) - y, x * y - β * z)])
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(lorenz), [1.0, 2.0, 0.0, 0.0], (0.0, 100.0),
                                [28.0, 10.0, 8 / 3])
-solution = SciMLBase.solve(problem, Tsit5())
+solution = solve(problem, Tsit5())
 solution[[:x, :vx]][end]
 ```
 
@@ -223,7 +223,7 @@ lotka_volterra = CasadiFunction("lotka_volterra", [vcat(x, y), vcat(α, β, γ, 
 problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(lotka_volterra), [1.0, 1.0], (0.0, 10.0),
                                [1.5, 1.0, 3.0, 1.0])
 times = 0.0:0.1:10.0
-data = Array(SciMLBase.solve(problem, Tsit5(); saveat = times))
+data = Array(solve(problem, Tsit5(); saveat = times))
 data .+= 0.01 .* randn(Xoshiro(1), size(data))
 nothing # hide
 ```
@@ -235,7 +235,7 @@ stiff. Under ForwardDiff.jl, `q` holds dual numbers, which the generated code ac
 ```@example ode
 function loss(q, (problem, times, data))
     new_problem = SciMLBase.remake(problem; p = q)
-    solution = SciMLBase.solve(new_problem, AutoTsit5(Rosenbrock23()); saveat = times)
+    solution = solve(new_problem, AutoTsit5(Rosenbrock23()); saveat = times)
     return sum(abs2, Array(solution) .- data) / length(data)
 end
 
@@ -251,7 +251,7 @@ import ForwardDiff
 f_loss = SciMLBase.OptimizationFunction(loss, Optimization.AutoForwardDiff())
 fit = SciMLBase.OptimizationProblem(f_loss, [1.2, 0.8, 2.5, 0.8], (problem, times, data);
                                     lb = fill(0.1, 4), ub = fill(4.0, 4))
-result = SciMLBase.solve(fit, Optim.BFGS())
+result = solve(fit, Optim.BFGS())
 result.u
 ```
 

@@ -269,6 +269,27 @@ end
     @test casadi.nonzeros(solver(; x0 = [0.0, 0.0], lbg = 0.0, ubg = 1.0)["x"]) ≈ [0.0, 1.0] atol = 1e-7
 end
 
+@testset "solve is the function of CommonSolve.jl, with the methods of CasADi" begin
+    # The SciML packages export the same function, so that both packages loaded give one `solve`.
+    import SciMLBase
+    @test solve === SciMLBase.solve
+    opti = Opti()
+    y = variable(opti)
+    minimize(opti, (y - 3)^2)
+    casadi.solver(opti, "ipopt", Dict("print_time" => false), Dict("print_level" => 0))
+    @test value(solve(opti), y) ≈ 3.0 atol = 1e-7
+    @test Vector(casadi.DM(solve(casadi.DM([2.0 0.0; 0.0 4.0]), casadi.DM([2.0, 4.0])))) ≈ [1.0, 1.0]
+end
+
+@testset "the internal functions of CasADiNative.jl that the package uses" begin
+    # src/overloads.jl extends or calls these; a release of CasADiNative.jl that renames them fails here.
+    Front = CasADiCodegen.Codegen.Front
+    @test all(n -> isdefined(Front, n), (:_catcheck, :_bceval, :_apply, :_bcop, :_bcelem, :CasadiStyle))
+    @test all(n -> isdefined(casadi, n), (:_vertcat, :_horzcat))
+    # The method of the front end that the concatenation of the package calls with `invoke`.
+    @test hasmethod(Front._catcheck, Tuple{Any,Any})
+end
+
 @testset "block-triangular form of a sparsity pattern" begin
     # Rows are equations, columns unknowns: unknowns 3 and 1 form a loop, 4 needs 3, and 2 needs 4.
     rows, cols = [3, 3, 1, 1, 0, 0, 2, 2], [2, 0, 2, 0, 2, 3, 3, 1]
