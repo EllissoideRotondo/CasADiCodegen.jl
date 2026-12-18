@@ -12,6 +12,7 @@ module CasADiCodegen
 
 import CasADiNative
 using CasADiNative
+using CasADiNative: MX, SX, jacobian
 import LinearAlgebra
 using PrecompileTools: @compile_workload
 
@@ -42,6 +43,12 @@ using .Codegen: build_function, generate_julia, instruction_histogram, nan_trace
     Traced, traced, untraced, traced_function, block_triangular_form, linearization, linearization_function, reduce_index,
     initialization_problem, traced_problem, nonsmooth_operations, smooth_step, smooth_sign, smooth_abs, smooth_max, smooth_min,
     smoothed, natural_continuation
+
+# The names that the manual documents with the prefix `CasADiCodegen.`.
+public Function, Models, Solver, Solvers, Traced, block_triangular_form, differentiable, initialization_problem,
+    instruction_histogram, linearization, linearization_function, nan_trace, natural_continuation, nonsmooth_operations,
+    reduce_index, smooth_abs, smooth_max, smooth_min, smooth_sign, smooth_step, smoothed, traced, traced_function,
+    traced_problem, untraced
 
 include("models.jl")
 

@@ -51,6 +51,7 @@ Base.clamp(x::Traced, lo::Real, hi::Real) = min(max(x, lo), hi)
 for f in (:&, :|)
     @eval Base.$f(a::Traced{S}, b::Real) where {S<:Symbolic} = $f(a, convert(Traced{S}, b))
     @eval Base.$f(a::Real, b::Traced{S}) where {S<:Symbolic} = $f(convert(Traced{S}, a), b)
+    @eval Base.$f(a::Traced, b::Traced) = throw(ArgumentError("a condition joins an SX trace and an MX trace: trace with one of SX and MX"))
 end
 
 # `floor`, `ceil` and `trunc` of a real number call `round` with a rounding mode.
@@ -78,8 +79,8 @@ function traced_inverse(A::AbstractMatrix{Traced{S}}) where {S<:Symbolic}
     reshape(traced(casadi.reshape(casadi.inv(casadi_matrix(A)), n * n, 1)), n, n)
 end
 # LinearAlgebra has a method for strided matrices of any element type.
-LinearAlgebra.inv(A::AbstractMatrix{Traced{S}}) where {S<:Symbolic} = traced_inverse(A)
-LinearAlgebra.inv(A::StridedMatrix{Traced{S}}) where {S<:Symbolic} = traced_inverse(A)
+Base.inv(A::AbstractMatrix{Traced{S}}) where {S<:Symbolic} = traced_inverse(A)
+Base.inv(A::StridedMatrix{Traced{S}}) where {S<:Symbolic} = traced_inverse(A)
 function Base.:\(A::AbstractMatrix{Traced{S}}, b::AbstractVector{<:Real}) where {S<:Symbolic}
     @requires size(square_traced(A), 1) == length(b) "the matrix has $(size(A, 1)) rows and the vector $(length(b)) elements"
     traced(casadi.solve(casadi_matrix(A), casadi_column(S, b)))

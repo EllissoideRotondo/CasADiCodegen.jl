@@ -251,8 +251,8 @@ function instruction_statements(em::Emission, alg::MXAlgorithm, ins::MXInstructi
     @requires !any(s -> needs_copy(ins, s, reads[s]), ins.in) "$op reads its operands in the work vector only"
     at = in_place ? Int[] : Int[reads[s].offset for s in ins.in]
     if op === :OP_OUTPUT
-        slot, (result, offset) = ins.in[1], ins.data
-        loop(nnz(slot), i -> :($(element(offset_out[result] + offset, i)) = $(element(reads[slot], i))))
+        source, (result, offset) = ins.in[1], ins.data
+        loop(nnz(source), i -> :($(element(offset_out[result] + offset, i)) = $(element(reads[source], i))))
     elseif op === :OP_CALL && ins.data isa JuliaCall
         julia_call_statements(em, ins, at, writes)
     elseif op === :OP_CALL
@@ -367,11 +367,11 @@ function linear_statements(em::Emission, ins::MXInstruction, out, at, sizes, scr
         indexed(em, data.terms, (kz, kx, ky) -> :($(element(out, kz)) = $(element(at[1], kx)) * $(element(at[2], ky))))
     elseif op === :OP_LOGSUMEXP
         # As the CasADi routine `casadi_logsumexp`: the largest element is taken out of the sum.
-        n = sizes[1]
-        largest = Expr(:for, :(i = 2:$n), :(if $(element(at[1], :i)) > m
+        len = sizes[1]
+        largest = Expr(:for, :(i = 2:$len), :(if $(element(at[1], :i)) > m
                                                m, first = $(element(at[1], :i)), i
                                            end))
-        others = Expr(:for, :(i = 1:$n), :(i == first || (r += $(build(:OP_EXP, :($(element(at[1], :i)) - m))))))
+        others = Expr(:for, :(i = 1:$len), :(i == first || (r += $(build(:OP_EXP, :($(element(at[1], :i)) - m))))))
         Any[Expr(:let, Expr(:block, :(m = $(element(at[1], 1))), :(first = 1), :(r = zero(eltype(w)))),
                  Expr(:block, largest, others, :($result = $(build(:OP_LOG1P, :r)) + m)))]
     elseif op in (:OP_BILIN, :OP_RANK1)

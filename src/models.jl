@@ -252,12 +252,10 @@ function System(equations::AbstractVector, t::SX; parameters::AbstractVector = S
     W = column(tops)
     differential = [i for i in eachindex(r) if !isempty(tops) && casadi.depends_on(r[i], W)]
     alg = SX[]
-    explicit = length(differential) == length(tops) && !isempty(tops)
-    if explicit
-        Ed = column(r[differential])
-        A = jacobian(Ed, W)
-        explicit = !casadi.depends_on(A, W) && casadi.sprank(casadi.sparsity(A)) == length(tops)
-    end
+    Ed = column(r[differential])
+    A = jacobian(Ed, W)
+    explicit = length(differential) == length(tops) && !isempty(tops) &&
+        !casadi.depends_on(A, W) && casadi.sprank(casadi.sparsity(A)) == length(tops)
     if explicit
         b = casadi.substitute(Ed, W, SX.zeros(length(tops)))
         solved = elements(casadi.solve(A, -b))
