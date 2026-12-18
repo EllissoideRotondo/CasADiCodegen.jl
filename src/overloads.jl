@@ -1,5 +1,14 @@
-# Methods of ordinary Julia functions that the official front end leaves
-# without a definition for symbols.
+# The Julia array behavior of CasADi matrices that CasADiNative.jl 0.2 does not have: Julia
+# arrays of symbols in concatenations and arithmetic, broadcasting over operands of different
+# shapes, broadcasting into Julia arrays, iteration, `sum` with `dims`, and some functions of
+# Base, LinearAlgebra and SpecialFunctions.
+#
+# This file is the only one that extends functions of Base and LinearAlgebra for the types of
+# CasADiNative.jl and the only one that depends on its internal functions: the package adds
+# methods to `_catcheck` and `_bceval`, calls `_apply`, `_bcop` and `_bcelem`, dispatches on
+# `CasadiStyle` and concatenates with `casadi._vertcat` and `casadi._horzcat`, which are
+# faster than `vcat` for long vectors. The test set "the internal functions of CasADiNative.jl
+# that the package uses" of test/test_api.jl checks that they still exist.
 
 "A CasADi symbolic matrix: scalar graph (`SX`) or matrix graph (`MX`)."
 const Symbolic = Union{SX,MX}
