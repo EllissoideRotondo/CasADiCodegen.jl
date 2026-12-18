@@ -14,8 +14,8 @@ concurrency:
 
 jobs:
   test:
-    name: Tests on Julia ${{ matrix.version }}
-    runs-on: ubuntu-latest
+    name: Tests on Julia ${{ matrix.version }}, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -29,9 +29,19 @@ jobs:
           # Julia 1.12 compiles the generated code of the fixed-step integrators slowly with forced bounds
           # checks (about 13 minutes against 1 for the group nodes), so 1.13 alone forces them.
           - version: '1.13'
+            os: ubuntu-latest
             coverage: true
             check_bounds: 'yes'
           - version: '1.12'
+            os: ubuntu-latest
+            coverage: false
+            check_bounds: 'auto'
+          - version: '1.13'
+            os: macos-latest
+            coverage: false
+            check_bounds: 'auto'
+          - version: '1.13'
+            os: windows-latest
             coverage: false
             check_bounds: 'auto'
     steps:
