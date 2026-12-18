@@ -1,0 +1,39 @@
+name: Downgrade
+
+# Tests with the lowest versions of the dependencies that the compat entries allow, so that a
+# lower bound that is too low fails here.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**']
+  pull_request:
+    branches: [main]
+    paths-ignore: ['docs/**']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  downgrade:
+    name: Tests with the lowest compatible versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.12'
+      - uses: julia-actions/julia-downgrade-compat@v2
+        with:
+          julia_version: '1.12'
+          skip: LinearAlgebra, Libdl, SparseArrays, Test
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+        with:
+          # The resolved lowest versions must stay; a resolve would move them up again.
+          allow_reresolve: false
+          check_bounds: 'auto'
