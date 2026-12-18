@@ -6,3 +6,4 @@ LocalPreferences.toml
 .vscode/
 docs/build/
 docs/Manifest.toml
+CLAUDE.md
