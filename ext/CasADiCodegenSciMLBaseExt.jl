@@ -989,8 +989,8 @@ function symbols(f::CasADiCodegen.Function)
     [T.sym(casadi.name_in(f, i), casadi.sparsity_in(f, i)) for i in 0:casadi.n_in(f)-1]
 end
 "The keywords of the code generation that the SciML constructors pass on."
-codegen_options(; chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false) =
-    (; chunk_size, split_above, optlevel, cache)
+codegen_options(; chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false) =
+    (; chunk_size, split_above, optlevel, expand, cache)
 
 # CasADi does not accept the function names "jac" and "hess", thus each name gets a prefix.
 # The in-place function comes alone, without the out-of-place forms, unless it comes from the cache.
@@ -1226,7 +1226,7 @@ end
 """
     SciMLBase.ODEFunction(f::CasADiCodegen.Function; jac = true, paramjac = true, sparse = false,
                           inplace = true, specialize = SciMLBase.FullSpecialize, chunk_size = nothing,
-                          split_above = nothing, optlevel = nothing, cache = false, initialization = nothing,
+                          split_above = nothing, optlevel = nothing, expand = true, cache = false, initialization = nothing,
                           solved_parameters = Symbol[], options...)
 
 Make the SciML function of the ordinary differential equation whose right side is the
@@ -1271,7 +1271,7 @@ elements, so `jac = true` allows at most 32 states; a larger function throws an
 function: `SciMLBase.AutoSpecialize` lets OrdinaryDiffEq.jl wrap the in-place functions of
 a `Vector{Float64}` state, so that the solver code compiled for one model serves the next
 one; an explicit solver wraps them only with `jac = false`. `chunk_size`, `split_above`,
-`optlevel` and `cache` go to [`build_function`](@ref CasADiCodegen.build_function).
+`optlevel`, `expand` and `cache` go to [`build_function`](@ref CasADiCodegen.build_function).
 
 `initialization` is a CasADi function with the arguments of `f` whose first result, a
 column vector, holds conditions `c(u, p, t) = 0` on the initial values. With it the
@@ -1310,13 +1310,13 @@ problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(rhs), [1.0, 0.0], (0.0, pi)
 """
 function SciMLBase.ODEFunction(f::CasADiCodegen.Function; jac::Bool = true, paramjac::Bool = true, sparse::Bool = false,
                                inplace::Bool = true, specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
-                               chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false,
+                               chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false,
                                initialization::Union{Nothing,CasADiCodegen.Function} = nothing,
                                solved_parameters::AbstractVector = Symbol[], options...)
     check_sparse("ODEFunction", sparse, jac, inplace, options)
     @requires initialization !== nothing || isempty(solved_parameters) "ODEFunction: solved_parameters needs initialization"
     @requires initialization === nothing || !haskey(options, :initialization_data) "ODEFunction: give initialization or initialization_data, not both"
-    codegen = codegen_options(; chunk_size, split_above, optlevel, cache)
+    codegen = codegen_options(; chunk_size, split_above, optlevel, expand, cache)
     _, rhs, keywords = drift("ODEFunction", f, codegen; jac, paramjac, sparse, inplace, specialize, user_sys = haskey(options, :sys))
     start = initialization === nothing ? (;) :
             (; initialization_data = initialization_data(f, initialization, solved_parameters, get(options, :mass_matrix, LinearAlgebra.I), inplace, specialize, codegen))
@@ -1351,7 +1351,7 @@ end
 """
     SciMLBase.SDEFunction(f::CasADiCodegen.Function, g::CasADiCodegen.Function; jac = true, paramjac = true,
                           sparse = false, inplace = true, specialize = SciMLBase.FullSpecialize,
-                          chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false, options...)
+                          chunk_size = nothing, split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
 Make the SciML function of the stochastic differential equation `du = f(u, p, t) dt + g(u, p, t) dW`
 from the CasADi functions `f` of the drift and `g` of the noise. It holds generated code for
@@ -1388,9 +1388,9 @@ f = SciMLBase.SDEFunction(drift, noise)          # geometric Brownian motion
 function SciMLBase.SDEFunction(f::CasADiCodegen.Function, g::CasADiCodegen.Function; jac::Bool = true, paramjac::Bool = true,
                                sparse::Bool = false, inplace::Bool = true,
                                specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
-                               chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false, options...)
+                               chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
     check_sparse("SDEFunction", sparse, jac, inplace, options)
-    codegen = codegen_options(; chunk_size, split_above, optlevel, cache)
+    codegen = codegen_options(; chunk_size, split_above, optlevel, expand, cache)
     arguments, rhs, keywords = drift("SDEFunction", f, codegen; jac, paramjac, sparse, inplace, specialize, user_sys = haskey(options, :sys))
     SciMLBase.SDEFunction{inplace,specialize}(rhs, noise_function(f, g, arguments, inplace, codegen); keywords..., options...)
 end
@@ -1399,7 +1399,7 @@ end
     SciMLBase.SDEProblem(f::CasADiCodegen.Function, g::CasADiCodegen.Function, u0, tspan, p = SciMLBase.NullParameters();
                          jac = true, paramjac = true, sparse = false, inplace = true,
                          specialize = SciMLBase.FullSpecialize, chunk_size = nothing, split_above = nothing,
-                         optlevel = nothing, cache = false, options...)
+                         optlevel = nothing, expand = true, cache = false, options...)
 
 Make the SciML problem of the stochastic differential equation with the drift `f` and the
 noise `g` from the initial state `u0` over `tspan`. The function of the problem is
@@ -1426,8 +1426,8 @@ solution = SciMLBase.solve(problem, LambaEM(); seed = 1)
 function SciMLBase.SDEProblem(f::CasADiCodegen.Function, g::CasADiCodegen.Function, u0, tspan, p = SciMLBase.NullParameters();
                               jac::Bool = true, paramjac::Bool = true, sparse::Bool = false, inplace::Bool = true,
                               specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
-                              chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false, options...)
-    sde = SciMLBase.SDEFunction(f, g; jac, paramjac, sparse, inplace, specialize, chunk_size, split_above, optlevel, cache)
+                              chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
+    sde = SciMLBase.SDEFunction(f, g; jac, paramjac, sparse, inplace, specialize, chunk_size, split_above, optlevel, expand, cache)
     SciMLBase.SDEProblem(sde, float.(u0), tspan, p; noise_rate_prototype = noise_prototype(g, inplace, sparse), options...)
 end
 
@@ -1491,7 +1491,7 @@ end
 
 """
     SciMLBase.DiscreteFunction(f::CasADiCodegen.Function; inplace = true, specialize = SciMLBase.FullSpecialize,
-                               chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false, options...)
+                               chunk_size = nothing, split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
 Make the SciML function of the map `u⁺ = f(u, p, t)` of a discrete-time system from the
 CasADi function `f(u)`, `f(u, p)` or `f(u, p, t)`. It holds generated code for the map.
@@ -1520,8 +1520,8 @@ solution[:x]
 """
 function SciMLBase.DiscreteFunction(f::CasADiCodegen.Function; inplace::Bool = true,
                                     specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
-                                    chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false, options...)
-    codegen = codegen_options(; chunk_size, split_above, optlevel, cache)
+                                    chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
+    codegen = codegen_options(; chunk_size, split_above, optlevel, expand, cache)
     arguments, value, observed = vector_field("DiscreteFunction", f, 3)
     names = haskey(options, :sys) ? (;) : named_system(f, arguments, observed, true, codegen)
     SciMLBase.DiscreteFunction{inplace,specialize}(sciml_function("map", arguments, value, inplace; codegen...); names..., options...)
@@ -1530,7 +1530,7 @@ end
 """
     SciMLBase.DiscreteProblem(f::CasADiCodegen.Function, u0, tspan, p = SciMLBase.NullParameters();
                               inplace = true, specialize = SciMLBase.FullSpecialize, chunk_size = nothing,
-                              split_above = nothing, optlevel = nothing, cache = false, options...)
+                              split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
 Make the SciML problem of the map `u⁺ = f(u, p, t)` from the initial state `u0` over `tspan`.
 The function of the problem is
@@ -1540,8 +1540,8 @@ keywords before `options`, which go to `SciMLBase.DiscreteProblem`. `FunctionMap
 """
 function SciMLBase.DiscreteProblem(f::CasADiCodegen.Function, u0, tspan, p = SciMLBase.NullParameters();
                                    inplace::Bool = true, specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
-                                   chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false, options...)
-    map = SciMLBase.DiscreteFunction(f; inplace, specialize, chunk_size, split_above, optlevel, cache)
+                                   chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
+    map = SciMLBase.DiscreteFunction(f; inplace, specialize, chunk_size, split_above, optlevel, expand, cache)
     SciMLBase.DiscreteProblem(map, float.(u0), tspan, p; options...)
 end
 
@@ -1565,7 +1565,7 @@ SciMLBase.numargs(::ImplicitStatic) = [4]
 """
     SciMLBase.ImplicitDiscreteFunction(f::CasADiCodegen.Function; inplace = true,
                                        specialize = SciMLBase.FullSpecialize, chunk_size = nothing,
-                                       split_above = nothing, optlevel = nothing, cache = false, options...)
+                                       split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
 Make the SciML function of the implicit map `0 = f(u⁺, u, p, t)` of a discrete-time system
 from the CasADi function `f(u⁺, u)`, `f(u⁺, u, p)` or `f(u⁺, u, p, t)`. It holds generated
@@ -1593,11 +1593,11 @@ other `options` go to `SciMLBase.ImplicitDiscreteFunction`.
 """
 function SciMLBase.ImplicitDiscreteFunction(f::CasADiCodegen.Function; inplace::Bool = true,
                                             specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
-                                            chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false, options...)
+                                            chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
     @requires 2 <= casadi.n_in(f) <= 4 && casadi.n_out(f) == 1 "ImplicitDiscreteFunction: the function \"$(casadi.name(f))\" must have 2 to 4 arguments and one result"
     n = casadi.size1(casadi.sparsity_in(f, 0))
     @requires shape(casadi.sparsity_in(f, 0)) == (n, 1) && shape(casadi.sparsity_in(f, 1)) == (n, 1) && casadi.size2(casadi.sparsity_out(f, 0)) == 1 "ImplicitDiscreteFunction: the next and the current state of \"$(casadi.name(f))\" must be column vectors of the same size, and its result a column vector"
-    codegen = codegen_options(; chunk_size, split_above, optlevel, cache)
+    codegen = codegen_options(; chunk_size, split_above, optlevel, expand, cache)
     arguments = symbols(f)
     value = CasADiCodegen.densify(f(arguments...))
     m = casadi.size1(casadi.sparsity(value))
@@ -1617,7 +1617,7 @@ end
 """
     SciMLBase.ImplicitDiscreteProblem(f::CasADiCodegen.Function, u0, tspan, p = SciMLBase.NullParameters();
                                       inplace = true, specialize = SciMLBase.FullSpecialize, chunk_size = nothing,
-                                      split_above = nothing, optlevel = nothing, cache = false, options...)
+                                      split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
 Make the SciML problem of the implicit map `0 = f(u⁺, u, p, t)` from the initial state `u0`
 over `tspan`. The function of the problem is
@@ -1626,8 +1626,8 @@ with the keywords before `options`, which go to `SciMLBase.ImplicitDiscreteProbl
 """
 function SciMLBase.ImplicitDiscreteProblem(f::CasADiCodegen.Function, u0, tspan::Tuple, p = SciMLBase.NullParameters();
                                            inplace::Bool = true, specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
-                                           chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false, options...)
-    residual = SciMLBase.ImplicitDiscreteFunction(f; inplace, specialize, chunk_size, split_above, optlevel, cache)
+                                           chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
+    residual = SciMLBase.ImplicitDiscreteFunction(f; inplace, specialize, chunk_size, split_above, optlevel, expand, cache)
     SciMLBase.ImplicitDiscreteProblem(residual, float.(u0), tspan, p; options...)
 end
 
@@ -1902,7 +1902,7 @@ end
 """
     SciMLBase.NonlinearFunction(f::CasADiCodegen.Function; jac = true, sparse = false, inplace = true,
                                 specialize = SciMLBase.FullSpecialize, chunk_size = nothing,
-                                split_above = nothing, optlevel = nothing, cache = false, options...)
+                                split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
 Make the SciML function of the equations `f(u) = 0` or `f(u, p) = 0`, where `f` is
 a CasADi function. It holds generated code for the residual and for its Jacobian (`jac`).
@@ -1923,9 +1923,9 @@ problem = SciMLBase.NonlinearProblem(SciMLBase.NonlinearFunction(residual), z0, 
 """
 function SciMLBase.NonlinearFunction(f::CasADiCodegen.Function; jac::Bool = true, sparse::Bool = false, inplace::Bool = true,
                                      specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
-                                     chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false, options...)
+                                     chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
     check_sparse("NonlinearFunction", sparse, jac, inplace, options)
-    codegen = codegen_options(; chunk_size, split_above, optlevel, cache)
+    codegen = codegen_options(; chunk_size, split_above, optlevel, expand, cache)
     arguments, value, observed = vector_field("NonlinearFunction", f, 2; square = false)
     wrap(name, expression; matrix = true) = sciml_function(name, arguments, expression, inplace; matrix, codegen...)
     J = jac ? CasADiCodegen.jacobian(value, arguments[1]) : nothing
@@ -1943,7 +1943,7 @@ end
 """
     SciMLBase.OptimizationFunction(objective::CasADiCodegen.Function, constraints = nothing; hess = true,
                                    sparse = false, lag_h = sparse && hess, chunk_size = nothing,
-                                   split_above = nothing, optlevel = nothing, cache = false, options...)
+                                   split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
 Make the SciML function of an optimization problem from the CasADi functions `objective(x)`
 or `objective(x, p)` and, if the problem has them, `constraints` with the same arguments.
@@ -1970,7 +1970,7 @@ stored values of its upper triangle, whose pattern is `lag_hess_prototype`. Ipop
 OptimizationIpopt.jl, then makes one call per iteration in place of one Hessian per
 constraint.
 
-`chunk_size`, `split_above`, `optlevel` and `cache` go to
+`chunk_size`, `split_above`, `optlevel`, `expand` and `cache` go to
 [`build_function`](@ref CasADiCodegen.build_function). The other `options` go to
 `SciMLBase.OptimizationFunction`. `x` must be a column vector, and the objective one number.
 The constraints must be a column vector.
@@ -1988,10 +1988,10 @@ problem = SciMLBase.OptimizationProblem(f, [0.0, 0.0]; lcons = [1.0], ucons = [1
 """
 function SciMLBase.OptimizationFunction(objective::CasADiCodegen.Function, constraints::Union{Nothing,CasADiCodegen.Function} = nothing;
                                         hess::Bool = true, sparse::Bool = false, lag_h::Bool = sparse && hess,
-                                        chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false, options...)
+                                        chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
     @requires !lag_h || (sparse && hess) "OptimizationFunction: lag_h = true needs sparse = true and hess = true"
     @requires !sparse || !any(haskey(options, k) for k in (:hess_prototype, :cons_jac_prototype, :cons_hess_prototype, :lag_hess_prototype)) "OptimizationFunction: sparse = true makes the prototypes itself"
-    codegen = codegen_options(; chunk_size, split_above, optlevel, cache)
+    codegen = codegen_options(; chunk_size, split_above, optlevel, expand, cache)
     n = casadi.n_in(objective)
     @requires 1 <= n <= 2 && casadi.n_out(objective) == 1 && shape(casadi.sparsity_out(objective, 0)) == (1, 1) "OptimizationFunction: the objective must have 1 or 2 arguments and one number as its result"
     @requires casadi.size2(casadi.sparsity_in(objective, 0)) == 1 "OptimizationFunction: the unknown must be a column vector"
@@ -2109,7 +2109,7 @@ end
 """
     SciMLBase.ODEProblem(dae::casadi.DaeBuilder, tspan = nothing; jac = true, paramjac = true,
                          sparse = false, specialize = SciMLBase.FullSpecialize, chunk_size = nothing,
-                         split_above = nothing, optlevel = nothing, cache = false, options...)
+                         split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
 Make the SciML problem of the model `dae` of CasADi, with generated code for its right side
 and for the Jacobians of it, and with the start values of its variables.
@@ -2146,7 +2146,7 @@ solution[:x]
 function SciMLBase.ODEProblem(dae::casadi.DaeBuilder, tspan::Union{Nothing,Tuple{Real,Real}} = nothing;
                               jac::Bool = true, paramjac::Bool = true, sparse::Bool = false,
                               specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
-                              chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false, options...)
+                              chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
     name = casadi.name(dae)
     label = "DaeBuilder \"$name\""
     @requires isempty(casadi.q(dae)) "$label: a model with quadratures is not supported"
@@ -2168,14 +2168,14 @@ function SciMLBase.ODEProblem(dae::casadi.DaeBuilder, tspan::Union{Nothing,Tuple
     scalar = length(u0) == length(differential) + length(algebraic) && length(p0) == length(constant) + length(inputs)
     names = scalar ? (; sys = Names(SciMLBase.SymbolCache(Symbol.([differential; algebraic]), Symbol.([constant; inputs]), :t), Dict{Symbol,Any}(), Dict{Symbol,UnitRange{Int}}())) : (;)
     mass = nz == 0 ? (;) : (; mass_matrix = LinearAlgebra.Diagonal([ones(nx); zeros(nz)]))
-    f = SciMLBase.ODEFunction(rhs; jac, paramjac, sparse, specialize, chunk_size, split_above, optlevel, cache, mass..., names...)
+    f = SciMLBase.ODEFunction(rhs; jac, paramjac, sparse, specialize, chunk_size, split_above, optlevel, expand, cache, mass..., names...)
     SciMLBase.ODEProblem(f, u0, float.(span), p0; options...)
 end
 
 """
     SciMLBase.ODEProblem(sys::CasADiCodegen.Models.System, u0, tspan, p = Pair[]; jac = true,
                          paramjac = true, sparse = false, specialize = SciMLBase.FullSpecialize,
-                         chunk_size = nothing, split_above = nothing, optlevel = nothing,
+                         chunk_size = nothing, split_above = nothing, optlevel = nothing, expand = true,
                          cache = false, options...)
 
 Make the SciML problem of the compiled model `sys`, with generated code for its right side
@@ -2209,7 +2209,7 @@ problem = SciMLBase.ODEProblem(sys, [x => 1.0, D(x) => 0.0], (0.0, 1.0), [k => 4
 function SciMLBase.ODEProblem(sys::CasADiCodegen.Models.System, u0, tspan::Tuple{Real,Real}, p = Pair[];
                               jac::Bool = true, paramjac::Bool = true, sparse::Bool = false,
                               specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
-                              chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false, options...)
+                              chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
     M = CasADiCodegen.Models
     label = "System \"$(sys.name)\""
     states, parameters = M.unknowns(sys), M.parameters(sys)
@@ -2226,7 +2226,7 @@ function SciMLBase.ODEProblem(sys::CasADiCodegen.Models.System, u0, tspan::Tuple
     rhs = CasADiCodegen.Function(sys.name, [column(states), column(parameters), sys.t], results,
                                  ["u", "p", "t"], ["du"; [casadi.name(first(o)) for o in observed]])
     mass = isempty(sys.z) ? (;) : (; mass_matrix = LinearAlgebra.Diagonal([ones(nx); zeros(length(sys.z))]))
-    f = SciMLBase.ODEFunction(rhs; jac, paramjac, sparse, specialize, chunk_size, split_above, optlevel, cache, mass...)
+    f = SciMLBase.ODEFunction(rhs; jac, paramjac, sparse, specialize, chunk_size, split_above, optlevel, expand, cache, mass...)
     SciMLBase.ODEProblem(f, x0, float.(tspan), p0; options...)
 end
 
@@ -2309,7 +2309,7 @@ end
 """
     SciMLBase.OptimizationProblem(S::CasADiCodegen.Function, x0, p = Float64[]; lbx, ubx, lbg, ubg,
                                   hess = true, sparse = false, lag_h = sparse && hess, chunk_size = nothing,
-                                  split_above = nothing, optlevel = nothing, cache = false, options...)
+                                  split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
 Make the SciML problem of the solver `S` that `nlpsol` or `conic` of CasADi made, with
 generated code for the objective, the constraints and their derivatives. The keywords from
@@ -2332,7 +2332,7 @@ solution = SciMLBase.solve(problem, OptimizationIpopt.IpoptOptimizer())
 function SciMLBase.OptimizationProblem(S::CasADiCodegen.Function, x0::AbstractVector{<:Real}, p::AbstractVector{<:Real} = Float64[];
                                        lbx = nothing, ubx = nothing, lbg = nothing, ubg = nothing, hess::Bool = true,
                                        sparse::Bool = false, lag_h::Bool = sparse && hess, chunk_size = nothing,
-                                       split_above = nothing, optlevel = nothing, cache = false, options...)
+                                       split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
     model = G.optimization_model(S)
     label = "solver \"$(model.name)\""
     check_count(label, "the unknowns", x0, model.nx)
@@ -2343,7 +2343,7 @@ function SciMLBase.OptimizationProblem(S::CasADiCodegen.Function, x0::AbstractVe
     end
     constrained = model.ng > 0
     f = SciMLBase.OptimizationFunction(model.objective, constrained ? model.constraints : nothing;
-                                       hess, sparse, lag_h, chunk_size, split_above, optlevel, cache)
+                                       hess, sparse, lag_h, chunk_size, split_above, optlevel, expand, cache)
     limit(bound, value) = !constrained ? nothing : bound === nothing ? fill(value, model.ng) : float(collect(bound))
     # A SciML problem takes both bounds of the unknowns or none.
     bounded = lbx !== nothing || ubx !== nothing
@@ -2354,7 +2354,7 @@ end
 
 """
     SciMLBase.OptimizationProblem(opti::casadi.Opti; hess = true, sparse = false, lag_h = sparse && hess,
-                                  chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false, options...)
+                                  chunk_size = nothing, split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
 Make the SciML problem of the optimization problem that the `Opti` object of CasADi holds,
 with generated code for the objective, the constraints and their derivatives.
@@ -2385,7 +2385,7 @@ solution = SciMLBase.solve(problem, OptimizationIpopt.IpoptOptimizer())
 ```
 """
 function SciMLBase.OptimizationProblem(opti::casadi.Opti; hess::Bool = true, sparse::Bool = false, lag_h::Bool = sparse && hess,
-                                       chunk_size = nothing, split_above = nothing, optlevel = nothing, cache = false, options...)
+                                       chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
     x, p = casadi.x(opti), casadi.p(opti)
     given = casadi.value_parameters(opti)
     numbers(expression, values) = Vector{Float64}(casadi.nonzeros(CasADiCodegen.DM(casadi.value(opti, expression, values))))
@@ -2402,7 +2402,7 @@ function SciMLBase.OptimizationProblem(opti::casadi.Opti; hess::Bool = true, spa
     objective = CasADiCodegen.Function("opti_objective", arguments, [casadi.f(opti)])
     constrained = casadi.ng(opti) > 0
     constraints = constrained ? CasADiCodegen.Function("opti_constraints", arguments, [casadi.g(opti)]) : nothing
-    f = SciMLBase.OptimizationFunction(objective, constraints; hess, sparse, lag_h, chunk_size, split_above, optlevel, cache)
+    f = SciMLBase.OptimizationFunction(objective, constraints; hess, sparse, lag_h, chunk_size, split_above, optlevel, expand, cache)
     lcons, ucons = constrained ? (numbers(casadi.lbg(opti), given), numbers(casadi.ubg(opti), given)) : (nothing, nothing)
     @ensures length(x0) == casadi.nx(opti) && (lcons === nothing || length(lcons) == length(ucons) == casadi.ng(opti)) "Opti: the values do not have the sizes of the problem"
     SciMLBase.OptimizationProblem(f, x0, p0; lcons, ucons, options...)

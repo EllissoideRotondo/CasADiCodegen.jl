@@ -127,7 +127,7 @@ end
     BifurcationKit.BifurcationProblem(f::CasADiCodegen.Function, u0, p, parameter;
                                       record_from_solution = nothing, jac = true, jet = true,
                                       chunk_size = nothing, split_above = nothing,
-                                      optlevel = nothing, cache = false, options...)
+                                      optlevel = nothing, expand = true, cache = false, options...)
 
 Make the bifurcation problem of the steady states `f(u, p) = 0` of the CasADi function `f`,
 continued in the parameter `parameter`. It holds generated code for the residual, its
@@ -155,7 +155,7 @@ by the state in given directions (`d2F`, `d3F`), and the derivatives by the cont
 parameter (`R01`, `R11`), which the normal forms at branch points and Hopf points need;
 with `jet = false`, BifurcationKit.jl computes them by automatic differentiation of the
 generated residual, and `R11` by finite differences.
-`chunk_size`, `split_above`, `optlevel` and `cache` go to
+`chunk_size`, `split_above`, `optlevel`, `expand` and `cache` go to
 [`build_function`](@ref CasADiCodegen.build_function), and the other `options` to
 `BifurcationKit.BifurcationProblem`.
 
@@ -168,13 +168,13 @@ problem = BifurcationKit.BifurcationProblem(f, [:x => 0.0], [:μ => -1.0], :μ; 
 """
 function BifurcationKit.BifurcationProblem(f::CasADiCodegen.Function, u0, p, parameter::Union{Symbol,Integer};
                                            record_from_solution = nothing, jac::Bool = true, jet::Bool = true,
-                                           chunk_size = nothing, split_above = nothing, optlevel = nothing,
+                                           chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true,
                                            cache = false, options...)
     S = sciml()
     @requires S !== nothing "BifurcationProblem: the extension for SciMLBase.jl is not loaded"
     @requires 2 <= casadi.n_in(f) <= 3 "BifurcationProblem: the function \"$(casadi.name(f))\" must have the arguments (u, p) or (u, p, t)"
     g = autonomous(f)
-    codegen = S.codegen_options(; chunk_size, split_above, optlevel, cache)
+    codegen = S.codegen_options(; chunk_size, split_above, optlevel, expand, cache)
     arguments, value, _ = S.vector_field("BifurcationProblem", g, 2)
     n, m = casadi.numel(arguments[1]), casadi.numel(arguments[2])
     nf = SciMLBase.NonlinearFunction(g; jac, codegen...)

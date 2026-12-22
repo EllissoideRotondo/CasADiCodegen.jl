@@ -74,7 +74,7 @@ solve(problem, ipopt).u
 
 - `hess = false` leaves out `hess`, `cons_h` and `lag_h`, whose code can take long to
   build, for a first-order solver such as L-BFGS.
-- `chunk_size`, `split_above`, `optlevel` and `cache` go to [`build_function`](@ref)
+- `chunk_size`, `split_above`, `optlevel`, `expand` and `cache` go to [`build_function`](@ref)
   (see [Large functions and the cache on disk](@ref)), and the other keywords to the SciML
   constructor. With `cache`, a Julia function that builds and then solves must call
   `solve` through `Base.invokelatest`.

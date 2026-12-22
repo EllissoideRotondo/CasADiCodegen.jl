@@ -109,6 +109,28 @@ end
     @test_throws ArgumentError SciMLBase.ODEFunction(CasADiCodegen.Function("big", [v], [-v]); inplace = false)
 end
 
+@testset "matrix code of a mapped kernel" begin
+    # A chain of springs: one kernel for the force of a link, mapped over the links.
+    a, b, k = SX.sym("a", 2), SX.sym("b", 2), SX.sym("k")
+    link = CasADiCodegen.Function("link", [a, b, k], [k * (b - a) * (1 - 1 / casadi.norm_2(b - a))])
+    n = 12
+    x, stiffness = MX.sym("x", 2n), MX.sym("k")
+    points = hcat(MX(2, 1), casadi.reshape(x, 2, n))
+    pulls = casadi.map(link, n)(points[:, 1:n], points[:, 2:n+1], casadi.repmat(stiffness, 1, n))
+    rhs = CasADiCodegen.Function("chain", [x, stiffness], [casadi.vec(hcat(pulls[:, 2:n], MX(2, 1)) - pulls)])
+    u = [1.1 * k + 0.1 * sin(k) for k in 1:2n]
+    values(f) = (du = zeros(2n); J = copy(f.jac_prototype); f(du, u, [3.0], 0.0); f.jac(J, u, [3.0], 0.0); (du, J))
+    du, J = values(SciMLBase.ODEFunction(rhs; sparse = true))
+    dv, K = values(SciMLBase.ODEFunction(rhs; sparse = true, expand = false))
+    @test dv ≈ du && K ≈ J && findnz(K)[1:2] == findnz(J)[1:2]
+    # The kernel is a function of the code only without expansion.
+    mktempdir() do directory
+        SciMLBase.ODEFunction(rhs; jac = false, paramjac = false, expand = false, cache = directory)
+        sources = [read(joinpath(root, file), String) for (root, _, files) in walkdir(directory) for file in files if endswith(file, ".jl")]
+        @test any(contains("link!(w)"), sources)
+    end
+end
+
 @testset "keywords of the code and of the specialization" begin
     u, k = SX.sym("u", 3), SX.sym("k")
     rhs = CasADiCodegen.Function("chain", [u, k], [vcat(k * u[2] - u[1]^2, u[3] * u[1], sin(u[2]) - k)])
