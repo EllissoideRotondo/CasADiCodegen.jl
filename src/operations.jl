@@ -32,6 +32,9 @@ is_stored(a) = false""",
     # in place while it writes the results, and zeroes a sparse result before it reads them.
     :aliased => "aliased(r, a) = r isa AbstractArray && a isa AbstractArray && Base.mightalias(r, a)",
     :alias_error => "@noinline alias_error(name::String) = throw(ArgumentError(string(name, \": a result array shares memory with an argument; pass separate arrays\")))",
+    # Generated code reads and writes elements 1, 2, ... without bounds checks.
+    :offset => "offset(a) = a isa AbstractArray && Base.has_offset_axes(a)",
+    :axes_error => "@noinline axes_error(name::String) = throw(ArgumentError(string(name, \": the indices of each array must start at 1\")))",
     # The error of a wrong number or size of arrays in a call of generated code. It is a
     # function of its own, so that the checks keep the code of a call small enough to inline.
     # Its arguments have concrete types, so that the count is not boxed and a call of

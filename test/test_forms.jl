@@ -445,3 +445,33 @@ end
     @test_throws ArgumentError h((v,), (v,))
     @test h((zeros(40),), (v,))[1] == fill(2.0, 40)
 end
+
+"A vector whose indices start at zero."
+struct ZeroBased <: AbstractVector{Float64}
+    data::Vector{Float64}
+end
+Base.size(v::ZeroBased) = size(v.data)
+Base.axes(v::ZeroBased) = (Base.IdentityUnitRange(0:length(v.data)-1),)
+Base.@propagate_inbounds Base.getindex(v::ZeroBased, i::Int) = v.data[i+1]
+Base.@propagate_inbounds Base.setindex!(v::ZeroBased, x, i::Int) = (v.data[i+1] = x)
+
+@testset "an array whose indices do not start at 1 is refused" begin
+    x = SX.sym("x", 3)
+    f = CasadiFunction("f", [x], [2 * x])
+    X = MX.sym("X", 3)
+    m = CasadiFunction("m", [X], [2 * X])
+    functions = Any[(build_function(f; expression = Val{false}), build_function(f; nonzeros = true, expression = Val{false})),
+                    (build_function(m; expression = Val{false}, expand = false), build_function(m; nonzeros = true, expression = Val{false}, expand = false))]
+    source = Module(:ZeroBasedSource)
+    Core.eval(source, Meta.parse(sprint(io -> generate_julia(f, io; module_name = :Generated))))
+    generated = Base.invokelatest(getfield, source, :Generated)
+    get(name) = Base.invokelatest(getfield, generated, name)
+    push!(functions, ((get(:f), get(:f!)), get(:f_nonzeros!)))
+    for ((g, g!), h) in functions, inplace in (g!, h)
+        out, offset = zeros(3), ZeroBased(zeros(3))
+        @test_throws "must start at 1" Base.invokelatest(g, ZeroBased(ones(3)))
+        @test_throws "must start at 1" Base.invokelatest(inplace, (out,), (ZeroBased(ones(3)),))
+        @test_throws "must start at 1" Base.invokelatest(inplace, (offset,), (ones(3),))
+        @test iszero(out) && iszero(offset.data)
+    end
+end

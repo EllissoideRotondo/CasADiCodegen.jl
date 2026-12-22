@@ -299,7 +299,7 @@ all statements of scalar code without a frame, or the statements of
 """
 function entry_function(alg, signature, frame, ref, key)
     body = frame === nothing ? Any[inbounds_block(whole_statements(alg, ref))] : framed_body(alg, frame, ref, key)
-    Expr(:function, signature, Expr(:block, io_checks(alg, ref)..., aliasing_check(alg, ref)..., body..., :(return res)))
+    Expr(:function, signature, Expr(:block, io_checks(alg, ref)..., axes_check(alg, ref; results = true)..., aliasing_check(alg, ref)..., body..., :(return res)))
 end
 
 chunk_function(signature, statements) =
@@ -508,7 +508,8 @@ vector, and as a matrix with `vector_columns = false`.
   of `res` can be a mutable static array and must not share memory with an array of
   `arg`, since the code reads the arguments while it writes the results. An array of
   `res` or `arg` needs only the number of elements of its output or input, so a vector
-  and a matrix of one column both serve for a column.
+  and a matrix of one column both serve for a column. The indices of each array must
+  start at 1.
 - A structural zero of an output is set to zero. A structural zero of an input is not read.
 - With SparseArrays.jl loaded, an array of `res` or `arg` can be a `SparseMatrixCSC` with
   the sparsity pattern of that output or input, which `SparseMatrixCSC(sparsity)` makes.
@@ -560,7 +561,8 @@ Throws an `ArgumentError`:
 - with `force_SA = true` for outputs with more than 1024 elements in all;
 - with `cache` or `optlevel` and `expression = Val{true}`, or an `optlevel` outside 0 to 3.
 
-`g` and `g!` throw an `ArgumentError` for a wrong number or size of arrays, and `g!` for
+`g` and `g!` throw an `ArgumentError` for a wrong number or size of arrays and for an array
+whose indices do not start at 1, and `g!` for
 an array of `res` that shares memory with an array of `arg`.
 
 # Examples

@@ -54,6 +54,19 @@ function aliasing_check(alg, ref)
     Any[:($(foldl((a, b) -> :($a || $b), terms)) && $(ref(:Helpers, :alias_error))($(alg.name)))]
 end
 
+"""
+    axes_check(alg, ref; results) -> Vector{Expr}
+
+The statement that refuses an array of `arg`, or of `res` with `results`, whose indices do
+not start at one.
+"""
+function axes_check(alg, ref; results::Bool)
+    terms = [:($(ref(:Helpers, :offset))(arg[$i])) for i in eachindex(alg.nnz_in)]
+    results && append!(terms, (:($(ref(:Helpers, :offset))(res[$j])) for j in eachindex(alg.nnz_out)))
+    isempty(terms) && return Any[]
+    Any[:($(foldl((a, b) -> :($a || $b), terms)) && $(ref(:Helpers, :axes_error))($(alg.name)))]
+end
+
 zero_fills(alg) = Any[:(fill!(res[$j], 0)) for (j, sp) in enumerate(alg.sparsity_out) if !is_dense(sp)]
 
 """
@@ -108,7 +121,7 @@ function inplace_function(alg, signature, frame, core, index, check, ref, key)
     body = frame === nothing ? Any[inbounds_block(whole_statements(alg, ref; matrix_access(alg)...))] :
            framed_body(alg, frame, ref, key; matrix_places(alg, index)...)
     Expr(:function, signature, Expr(:block, count_checks(alg, ref)..., shape_checks(alg, ref; results = true)...,
-        aliasing_check(alg, ref)..., sparse..., zero_fills(alg)..., body..., :(return res)))
+        axes_check(alg, ref; results = true)..., aliasing_check(alg, ref)..., sparse..., zero_fills(alg)..., body..., :(return res)))
 end
 
 argument_names(alg) = [Symbol(:arg, i) for i in eachindex(alg.sparsity_in::Vector{casadi.Sparsity})]
@@ -159,7 +172,7 @@ function static_function(alg, signature, frame, index, ref, key; vector_columns:
     results = [:($(static_type(SArray, output_dimensions(sp, vector_columns)))($(Expr(:tuple, values[j]...))))
                for (j, sp) in enumerate(alg.sparsity_out)]
     Expr(:function, signature, Expr(:block, :(arg = $(Expr(:tuple, argument_names(alg)...))),
-        shape_checks(alg, ref; results = false)..., ELEMENT_TYPE, body...,
+        shape_checks(alg, ref; results = false)..., axes_check(alg, ref; results = false)..., ELEMENT_TYPE, body...,
         :(return $(Expr(:macrocall, Symbol("@inbounds"), nothing, returned(results))))))
 end
 
