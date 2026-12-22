@@ -160,15 +160,18 @@ function copy_loop(statement, b::NTuple{7,Int})
     Any[Expr(:for, Expr(:block, :(j = 0:$(count - 1)), :(i = 1:$len)), Expr(:block, statement(:i, :j)))]
 end
 
+"The largest number of irregular pieces of one operation that are written out one by one."
+const WRITTEN_OUT = 8
+
 """
     indexed(em, tuples, statement) -> Vector{Any}
 
 Return statements that run `statement(indices...)` for each tuple of indices.
-Up to 8 tuples are written out one by one. More become one loop over the
+Up to `WRITTEN_OUT` tuples are written out one by one. More become one loop over the
 variable `t` that reads the index table of `em`.
 """
 function indexed(em::Emission, tuples::Vector{NTuple{N,Int}}, statement) where {N}
-    length(tuples) <= 8 && return Any[statement(t...) for t in tuples]
+    length(tuples) <= WRITTEN_OUT && return Any[statement(t...) for t in tuples]
     base = length(em.indices)
     foreach(t -> append!(em.indices, t), tuples)
     entry(j) = :($(em.indices_name)[$(base - N + j) + $N * t])
@@ -176,22 +179,28 @@ function indexed(em::Emission, tuples::Vector{NTuple{N,Int}}, statement) where {
 end
 
 """
-    copy_statements(maps, operands, result_offset) -> Vector{Any}
+    copy_statements(em, maps, operands, result_offset) -> Vector{Any}
 
 Return the statements of a copy operation for one result, which starts after
 `w[result_offset]`. `maps[d]` is the map of operand `d`, which is read at the
 `Place` `operands[d]`, or after `w[operands[d]]` for an integer. An operand at the
-offset of the result stays in place.
+offset of the result stays in place. A map of up to `WRITTEN_OUT` blocks with a stride
+gives one loop per block; a map of more blocks gives one loop over the index table of `em`.
 """
-copy_statements(maps::Vector{Vector{Int}}, operand_offsets::Vector{Int}, result_offset::Int) =
-    copy_statements(maps, Place.(operand_offsets), result_offset)
+copy_statements(em::Emission, maps::Vector{Vector{Int}}, operand_offsets::Vector{Int}, result_offset::Int) =
+    copy_statements(em, maps, Place.(operand_offsets), result_offset)
 
-function copy_statements(maps::Vector{Vector{Int}}, operands::Vector{Place}, result_offset::Int)
+function copy_statements(em::Emission, maps::Vector{Vector{Int}}, operands::Vector{Place}, result_offset::Int)
     n = length(first(maps))
     statements = Any[]
     fed = [any(m -> m[k] != 0, maps) for k in 1:n]
-    for (k, _, _, len) in runs(1:n, .!fed)
-        append!(statements, loop(len, i -> :($(element(result_offset + k - 1, i)) = zero(eltype(w)))))
+    unfed = runs(1:n, .!fed)
+    if length(unfed) > WRITTEN_OUT
+        append!(statements, indexed(em, [(k,) for k in 1:n if !fed[k]], k -> :($(element(result_offset, k)) = zero(eltype(w)))))
+    else
+        for (k, _, _, len) in unfed
+            append!(statements, loop(len, i -> :($(element(result_offset + k - 1, i)) = zero(eltype(w)))))
+        end
     end
     seen = falses(n)
     order = sortperm([!in_work(p, result_offset) for p in operands])    # in place first
@@ -200,14 +209,19 @@ function copy_statements(maps::Vector{Vector{Int}}, operands::Vector{Place}, res
         if !in_work(operands[d], result_offset)
             for first_use in (true, false)
                 keep = [from[k] != 0 && seen[k] != first_use for k in 1:n]
-                for b in blocks(runs(from, keep))
+                store(target, value) = first_use ? :($target = $value) : :($target += $value)
+                found = blocks(runs(from, keep))
+                if length(found) > WRITTEN_OUT
+                    append!(statements, indexed(em, [(k, from[k]) for k in 1:n if keep[k]],
+                                                (k, source) -> store(element(result_offset, k), element(operands[d], source))))
+                    continue
+                end
+                for b in found
                     k, source, step, _, _, dk, dsource = b
                     shift(index, by, j) = j == 0 ? index : index isa Int && by == 0 ? index : :($index + $by * $j)
                     target(i, j) = :(w[$(shift(i isa Int ? result_offset + k - 1 + i : :($(result_offset + k - 1) + $i), dk, j))])
                     value(i, j) = element_at(operands[d], shift(stride(operands[d].offset + source, step, i), dsource, j))
-                    append!(statements, copy_loop(b) do i, j
-                        first_use ? :($(target(i, j)) = $(value(i, j))) : :($(target(i, j)) += $(value(i, j)))
-                    end)
+                    append!(statements, copy_loop((i, j) -> store(target(i, j), value(i, j)), b))
                 end
             end
         end
@@ -270,7 +284,7 @@ function instruction_statements(em::Emission, alg::MXAlgorithm, ins::MXInstructi
     elseif op in COPY_OPERATIONS
         statements = Any[]
         for (o, slot) in enumerate(ins.out)
-            slot == 0 || append!(statements, copy_statements((ins.data::Vector{Vector{Vector{Int}}})[o], reads[ins.in], writes[slot]))
+            slot == 0 || append!(statements, copy_statements(em, (ins.data::Vector{Vector{Vector{Int}}})[o], reads[ins.in], writes[slot]))
         end
         statements
     elseif haskey(LINEAR_OPERATIONS, op)
@@ -392,7 +406,7 @@ function linear_statements(em::Emission, ins::MXInstruction, out, at, sizes, scr
     else
         n = data.n
         matrix(first, columns) = :(reshape(view(w, $(first + 1):$(first + n * columns)), $n, $columns))
-        dense = copy_statements(Vector{Int}[data.place], Int[at[op === :OP_SOLVE ? 2 : 1]], Int(scratch))
+        dense = copy_statements(em, Vector{Int}[data.place], Int[at[op === :OP_SOLVE ? 2 : 1]], Int(scratch))
         factors = :($(library(:lu!))($(matrix(scratch, n)); check = false))
         if op === :OP_DETERMINANT
             Any[dense..., :($result = $(library(:det))($factors))]

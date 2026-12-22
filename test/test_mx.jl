@@ -389,6 +389,36 @@ end
     @test code_length(transposed(300)) <= 1.1 * code_length(transposed(5))     # longer numbers only
 end
 
+# A copy without a stride reads its indices from a table, so that the number of its statements
+# does not grow with the number of blocks: a selection, a sum into repeated places and a fill
+# with zeros.
+@testset "an irregular copy is a loop over an index table" begin
+    accesses(f) = count("w[", string(build_function(f; nonzeros = true, expression = Val{true}, expand = false)))
+    function irregular(n)
+        places = [mod(k^2, 2n + 1) for k in 1:n]        # from 0 to 2n, some of them repeated
+        rows = sort(unique(places))
+        x, v = MX.sym("x", 2n + 1), MX.sym("v", n)
+        s = MX.sym("s", casadi.Sparsity.triplet(2n + 1, 1, rows, zeros(Int, length(rows))))
+        selected = (2 * x)[places .+ 1]
+        CasADiCodegen.Function("irregular", [x, v, s], [selected, casadi.jtimes(selected, x, 2 * v, true), 2 * casadi.densify(2 * s)])
+    end
+    @test mx_same(irregular(4))
+    @test mx_same(irregular(160))
+    @test accesses(irregular(320)) == accesses(irregular(160))
+    # The Jacobian of a kernel mapped over a chain, where each link reads two neighbors.
+    a, b = SX.sym("a", 2), SX.sym("b", 2)
+    link = CasADiCodegen.Function("link", [a, b], [(b - a) * sum((b - a) .^ 2)])
+    function chain(n)
+        x = MX.sym("x", 2n)
+        points = hcat(MX(2, 1), casadi.transpose(casadi.reshape(x, n, 2)))
+        pulls = casadi.map(link, n)(points[:, 1:n], points[:, 2:n+1])
+        rate = casadi.vec(casadi.transpose(hcat(pulls[:, 2:n], MX(2, 1)) - pulls))
+        CasADiCodegen.Function("chain", [x], [rate, jacobian(rate, x)])
+    end
+    @test mx_close(chain(12))
+    @test accesses(chain(48)) == accesses(chain(24))
+end
+
 @testset "a split whose first part has no nonzeros" begin
     # The parts of a sparse column are operands of a join; the first part is structurally zero.
     a = MX.sym("a", casadi.Sparsity.triplet(4, 1, [2, 3], [0, 0]))
