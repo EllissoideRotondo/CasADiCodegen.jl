@@ -60,8 +60,18 @@ function precompile_statements(alg, name::Symbol, nonzeros::Bool, force_SA::Bool
     inputs, outputs = [array_type(sp, false) for sp in sparsity_in], [array_type(sp, false; vector_columns) for sp in sparsity_out]
     given = force_SA ? [array_type(sp, true) for sp in sparsity_in] : inputs
     String["precompile(Generated.$name, ($(tuple_type(outputs)), $(tuple_type(inputs))))",
-     "precompile(Generated.$(outofplace_name(name)), ($(join(given, ", ")),))"]
+     "precompile(Generated.$(outofplace_name(name)), ($(join(given .* ", "))))"]
 end
+
+"""
+    cache_name(generated, wrapper, dependencies) -> String
+
+Return the name of the cached package with these two source texts. The UUIDs of
+`dependencies` are part of it, since two packages can have one name.
+"""
+cache_name(generated::String, wrapper::String, dependencies) =
+    # SHA-256 and not `hash`, which Julia may change between versions or machines.
+    "CasADiCodegenCache_" * bytes2hex(SHA.sha256(join([generated, wrapper, (string(dep.uuid) for dep in dependencies)...], '\0')))[1:16]
 
 """
     cached_module(generated, statements, imports, directory) -> Module
@@ -75,10 +85,9 @@ by `dependency`.
 """
 function cached_module(generated::String, statements, imports, directory::String)
     wrapper = join(["import StaticArrays", "include(\"generated.jl\")", statements...], "\n")
-    # SHA-256 and not `hash`, which Julia may change between versions or machines.
-    name = "CasADiCodegenCache_" * bytes2hex(SHA.sha256(string(generated, '\0', wrapper)))[1:16]
-    id = Base.PkgId(Base.uuid5(CACHE_NAMESPACE, name), name)
     dependencies = sort!(unique!(Base.PkgId[dependency(dep) for dep in (:StaticArrays, imports...)]); by = dep -> dep.name)
+    name = cache_name(generated, wrapper, dependencies)
+    id = Base.PkgId(Base.uuid5(CACHE_NAMESPACE, name), name)
     loaded = lock(CACHE_LOCK) do
         Base.root_module_exists(id) && return Base.root_module(id)
         package = joinpath(directory, name)

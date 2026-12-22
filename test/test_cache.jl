@@ -82,6 +82,23 @@ end
     @test occursin("LinearAlgebra = ", read(joinpath(directory, package, "Project.toml"), String))
 end
 
+@testset "cache: a function without inputs" begin
+    k = CasADiCodegen.Function("k", SX[], [SX(2.5)])
+    for force_SA in (false, true)
+        g, g! = build_function(k; expression = Val{false}, force_SA)
+        h, h! = build_function(k; expression = Val{false}, force_SA, cache = mktempdir())
+        @test compiled_for(h, ())
+        @test Base.invokelatest(h) == g()
+        @test Base.invokelatest(h!, (zeros(1),), ()) == ([2.5],)
+    end
+end
+
+@testset "cache: packages of one name and different UUIDs give different names" begin
+    package(n) = Base.PkgId(Base.UUID(n), "Model")
+    name(n) = CasADiCodegen.Codegen.cache_name("module Generated end", "", [package(n)])
+    @test name(1) == name(1) != name(2)
+end
+
 @testset "cache: wrong use" begin
     x = SX.sym("x", 2)
     f = CasADiCodegen.Function("f", [x], [x[1] * x[2]])
