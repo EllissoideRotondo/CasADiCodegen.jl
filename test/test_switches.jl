@@ -312,3 +312,29 @@ end
     tupled = SciMLBase.NonlinearProblem((u, q) -> u .- q[1], [1.0], (1.0,))
     @test_throws ArgumentError CasADiCodegen.natural_continuation(tupled, SimpleNewtonRaphson(), [0.5]; parameter = 1)
 end
+
+@testset "natural_continuation keeps the number type of the parameter" begin
+    for p in (Float32[1], SVector{1}(1.0f0))
+        problem = SciMLBase.NonlinearProblem((u, q) -> u .- q[1], [0.0], p)
+        path = CasADiCodegen.natural_continuation(problem, SimpleNewtonRaphson(), [0.1]; parameter = 1)
+        value, solution = only(path)
+        @test value == Float64(0.1f0) == solution.prob.p[1] && solution.prob.p isa typeof(p)
+        @test solution.u[1] ≈ value
+    end
+end
+
+@testset "natural_continuation: intermediate values of very large and very small parameters" begin
+    # The residual has no real root, so each solve fails and the values are those of the attempts.
+    function requested(start, target)
+        values = Float64[]
+        residual(u, q) = (q[1] in values || push!(values, q[1]); u .^ 2 .+ 1)
+        problem = SciMLBase.NonlinearProblem(residual, [0.0], [start])
+        path = CasADiCodegen.natural_continuation(problem, SimpleNewtonRaphson(), [target]; parameter = 1, halvings = 2)
+        @test !SciMLBase.successful_retcode(last(path).second) && first(last(path)) == last(values)
+        values
+    end
+    @test requested(1e200, 1e220) ≈ [1e220, 1e210, 1e205]
+    @test requested(1e-200, 1e-220) ≈ [1e-220, 1e-210, 1e-205]
+    @test requested(-1.5e308, -1.0e308) ≈ [-1.0e308, -1.25e308, -1.375e308]
+    @test requested(1.0, nextfloat(1.0)) == [nextfloat(1.0)]
+end

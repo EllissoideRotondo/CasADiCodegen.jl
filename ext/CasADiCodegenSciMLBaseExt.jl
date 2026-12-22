@@ -1730,7 +1730,8 @@ solve starts from `problem.u0`. `options` go to `solve`.
 
 When a solve fails, values between the last solved one and the failed one are tried
 first: the geometric mean when both are positive, else the arithmetic mean, at most
-`halvings` times for each value of `values`. Before the first value, the value of the
+`halvings` times for each value of `values`, while a floating-point number lies between
+the two. Each value is rounded to the floating-point type of the parameter. Before the first value, the value of the
 parameter in `problem`, with `problem.u0`, stands for the last one solved. A solve fails
 when its return code is not successful, or when the solve throws `AssertionError` (a
 failed check of generated code), `DomainError` or `LinearAlgebra.SingularException`; other
@@ -1742,7 +1743,7 @@ last one, with the return code of the solve, or `ReturnCode.Failure` for an erro
 `SciMLBase.successful_retcode(last(path).second)` tells whether it reached the last value.
 For a path with turning points, use the extension for BifurcationKit.jl.
 
-Throws an `ArgumentError` if `values` is empty or not finite, if `halvings` is negative,
+Throws an `ArgumentError` if `values` is empty or not finite in that type, if `halvings` is negative,
 if a place is outside `problem.p` or the parameters are not a vector, if a name is
 unknown, or if `parameter` has another type.
 
@@ -1769,13 +1770,17 @@ function CasADiCodegen.natural_continuation(problem::SciMLBase.AbstractNonlinear
     @requires !isempty(values) && all(v -> v isa Real && isfinite(v), values) "natural_continuation: the values must be finite numbers, at least one"
     @requires halvings >= 0 "natural_continuation: halvings must be 0 or more; got $halvings"
     value_of, remade = continuation_parameter(problem, parameter)
+    # The parameter stores each value in its own type, so the values of the path are of that type.
+    T = float(typeof(value_of(problem)))
+    targets = T.(values)
+    @requires all(isfinite, targets) "natural_continuation: a value is too large for the type $T of the parameter"
     path = Pair{Float64,Any}[]
     function record!(value, solution)
         @ensures value_of(solution.prob) == value "natural_continuation: the solution at $value has the parameter $(value_of(solution.prob))"
-        push!(path, value => solution)
+        push!(path, Float64(value) => solution)
     end
-    solved, u = Float64(value_of(problem)), problem.u0
-    for target in Float64.(values)
+    solved, u = T(value_of(problem)), problem.u0
+    for target in targets
         attempt, tries = target, 0
         while true
             # Loop invariant: `u` solves the problem at the value `solved`, or is the start.
@@ -1785,16 +1790,34 @@ function CasADiCodegen.natural_continuation(problem::SciMLBase.AbstractNonlinear
                 solved, u = attempt, solution.u
                 attempt == target && break
                 attempt = target
-            elseif tries < halvings
-                tries += 1
-                attempt = solved > 0 && attempt > 0 ? sqrt(solved * attempt) : (solved + attempt) / 2
             else
-                record!(attempt, solution)
-                return [value => s for (value, s) in path]
+                middle = tries < halvings ? value_between(solved, attempt) : nothing
+                if middle === nothing
+                    record!(attempt, solution)
+                    return [value => s for (value, s) in path]
+                end
+                tries += 1
+                attempt = middle
             end
         end
     end
     [value => s for (value, s) in path]
+end
+
+"""
+    value_between(a, b) -> value or nothing
+
+The geometric mean of two positive numbers, else the arithmetic mean, without overflow or
+underflow; `nothing` when no number between `a` and `b` is found.
+"""
+function value_between(a::T, b::T) where {T}
+    low, high = minmax(a, b)
+    if low > 0
+        middle = sqrt(low) * sqrt(high)
+        low < middle < high && return middle
+    end
+    middle = low / 2 + high / 2
+    low < middle < high ? middle : nothing
 end
 
 """
