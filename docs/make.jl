@@ -9,8 +9,9 @@ extension(name) = Base.get_extension(CasADiCodegen, name)
 # front end, so the reference is checked here: each exported or public name of the package,
 # and each name that `CasADiCodegen.Models` exports, must be an entry of a `@docs` block.
 let front = Set(names(CasADiCodegen.Codegen.Front)),
-    # `casadi` is the module of the front end, whose page is the CasADi documentation.
-    own = [string(n) for n in names(CasADiCodegen) if !(n in front) && n !== :CasADiCodegen && n !== :casadi],
+    # `casadi` is the module of the front end, whose page is the CasADi documentation, and
+    # `Function` is the type that the entry of `CasadiFunction` describes.
+    own = [string(n) for n in names(CasADiCodegen) if !(n in front) && !(n in (:CasADiCodegen, :casadi, :Function))],
     models = ["Models." * string(n) for n in names(CasADiCodegen.Models) if n !== :Models],
     entries = join((m[1] for page in ("api.md", "api_sciml.md")
                     for m in eachmatch(r"```@docs\n(.*?)```"s, read(joinpath(@__DIR__, "src", page), String))), "\n")
