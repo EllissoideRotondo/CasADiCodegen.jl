@@ -510,7 +510,7 @@ end
         CasADiCodegen.Function("chain", [x], [rate, jacobian(rate, x)])
     end
     @test mx_close(chain(12))
-    @test accesses(chain(48)) == accesses(chain(24))
+    @test accesses(chain(96)) == accesses(chain(48))
 end
 
 @testset "a split whose first part has no nonzeros" begin
