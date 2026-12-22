@@ -45,6 +45,21 @@ end
     @test length(points) == 1 && abs(only(points).param) < 1e-3
 end
 
+@testset "matrix code of a mapped residual" begin
+    # expand = false reaches the residual and the derivatives, and gives the values of the scalar code.
+    a, b = SX.sym("a"), SX.sym("b")
+    cell = CasadiFunction("cell", [a, b], [b * a - a^3])
+    v, ν = MX.sym("v", 6), MX.sym("ν")
+    mapped = CasadiFunction("mapped", [v, ν], [casadi.vec(casadi.map(cell, 6)(casadi.reshape(v, 1, 6), casadi.repmat(ν, 1, 6)))])
+    u, p, d1, d2 = collect(0.1:0.1:0.6), [0.7], ones(6), collect(1.0:6.0)
+    for options in ((;), (; expand = false))
+        pb = BK.BifurcationProblem(mapped, u, p, 1; options...)
+        @test BK.residual(pb, u, p) ≈ 0.7 .* u .- u .^ 3
+        @test BK.jacobian(pb, u, p) ≈ [i == j ? 0.7 - 3u[i]^2 : 0.0 for i in 1:6, j in 1:6]
+        @test BK.d2F(pb, u, p, d1, d2) ≈ -6 .* u .* d1 .* d2
+    end
+end
+
 @testset "BifurcationProblem checks its arguments" begin
     t = SX.sym("t")
     @test_throws "does not depend on the time" BK.BifurcationProblem(CasadiFunction("forced", [x, μ, t], [μ * x - t]), [0.0], [0.0], 1)
