@@ -39,6 +39,7 @@ makedocs(;
             "tutorials/parameter_estimation.md",
             "tutorials/dynamic_optimization.md",
             "tutorials/large_models.md",
+            "tutorials/mapped_models.md",
         ],
         "Models" => [
             "howto/equations.md",

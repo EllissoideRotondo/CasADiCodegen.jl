@@ -18,6 +18,12 @@ In matrix code, an instruction is one operation of the MX graph;
 the first call by a factor of six but makes later calls 15 to 40 percent slower (see
 [Split of a large function](@ref)).
 
+## Keep a repeated element as a loop
+
+For a model that maps one function over many columns, pass `expand = false`: the code
+of the function is compiled once and called in a loop (see
+[Models with a repeated element](@ref)).
+
 ## Compile at a lower optimization level
 
 For a model that changes often, pass `optlevel` to compile the returned functions

@@ -32,9 +32,9 @@ while expanded code computes every branch, so an expensive branch needs
 function, gives matrix code with either setting.
 
 Matrix code writes a `map`, and a strided copy of nonzeros as in a transpose, as one
-loop over blocks, and the nested functions of `mapaccum` and `fold` make code that
-grows with the logarithm of the number of steps; expanded code repeats the body for
-each column or step. An index computed by the model, as `v[i]` with a symbolic `i`,
+loop over blocks, and a copy of many irregular blocks as one loop over an index table;
+the nested functions of `mapaccum` and `fold` make code that grows with the logarithm
+of the number of steps, while expanded code repeats the body for each column or step. An index computed by the model, as `v[i]` with a symbolic `i`,
 and the interval search of an `inline` linear interpolant become ordinary Julia code,
 and `monitor` prints its operand at each call.
 

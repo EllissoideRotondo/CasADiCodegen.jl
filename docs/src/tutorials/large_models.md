@@ -73,7 +73,8 @@ heated = SciMLBase.remake(problem; p = [:uin => 1.0])
 solve(heated, FBDF(); abstol = 1e-8, reltol = 1e-6)[:y][end]
 ```
 
-A larger chain changes `N` only.
+A larger chain changes `N` only. When one element repeats many times, a map keeps the size
+of the generated code independent of `N` (see [Models with a repeated element](@ref)).
 
 ## Generate a system of n bodies
 
