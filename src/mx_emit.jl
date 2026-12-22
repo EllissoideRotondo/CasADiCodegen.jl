@@ -67,6 +67,8 @@ in_work(p::Place, offset::Int) = p.array === :w && p.offset == offset
 
 "The name under which the entry point reads its argument `k` in place."
 input_name(k::Int) = Symbol(:input_, k)
+"The name of the vector to which the entry point writes the nonzeros of its result `j` (see `framed_body`)."
+output_name(j::Int) = Symbol(:output_, j)
 
 "The element at the index expression `index` of the array of `p`."
 function element_at(p::Place, index)
@@ -249,15 +251,16 @@ needs_copy(ins::MXInstruction, s::Int, place::Place) = place.array !== :w &&
     (!reads_in_place(ins) || ins.op === :OP_LOW && s == ins.in[1] && place.array isa Float64)
 
 """
-    instruction_statements(em, alg, ins, reads, writes, scratch, offset_out) -> Vector{Any}
+    instruction_statements(em, alg, ins, reads, writes, scratch, outputs) -> Vector{Any}
 
 Return the statements of one instruction other than `:OP_INPUT` and `:OP_CONST`, which
 give an operand a `Place` and no statements (see `body!`). Operand slot `s` is
 read at `reads[s]`, which is in the work vector unless `reads_in_place(ins)`; result slot
 `s` is written after `w[writes[s]]`. Nonzero `k` of result `j` of the function is
-`w[offset_out[j] + k]`, and `scratch` is the offset of the work space of `scratch_size`.
+nonzero `k` of the `Place` `outputs[j]`, and `scratch` is the offset of the work space of
+`scratch_size`.
 """
-function instruction_statements(em::Emission, alg::MXAlgorithm, ins::MXInstruction, reads::Vector{Place}, writes::Vector{Int}, scratch, offset_out)
+function instruction_statements(em::Emission, alg::MXAlgorithm, ins::MXInstruction, reads::Vector{Place}, writes::Vector{Int}, scratch, outputs::Vector{Place})
     op = ins.op
     nnz(s) = alg.slot_nnz[s]
     @requires !(op in (:OP_INPUT, :OP_CONST)) "$op has no statements"
@@ -266,7 +269,7 @@ function instruction_statements(em::Emission, alg::MXAlgorithm, ins::MXInstructi
     at = in_place ? Int[] : Int[reads[s].offset for s in ins.in]
     if op === :OP_OUTPUT
         source, (result, offset) = ins.in[1], ins.data
-        loop(nnz(source), i -> :($(element(offset_out[result] + offset, i)) = $(element(reads[source], i))))
+        loop(nnz(source), i -> :($(element(shifted(outputs[result], offset), i)) = $(element(reads[source], i))))
     elseif op === :OP_CALL && ins.data isa JuliaCall
         julia_call_statements(em, ins, at, writes)
     elseif op === :OP_CALL
@@ -296,10 +299,10 @@ function instruction_statements(em::Emission, alg::MXAlgorithm, ins::MXInstructi
     elseif haskey(TABLE_OPERATIONS, op)
         table_statements(em, ins, writes[ins.out[1]], at, alg.slot_nnz[ins.in], nnz(ins.out[1]), scratch)
     else
-        slot = ins.out[1]
-        n = nnz(slot)
-        operand(s, i) = element(reads[s], nnz(s) == n ? i : 1)
-        loop(n, i -> :($(element(writes[slot], i)) = $(OPERATIONS[op].build(em.ref, (operand(s, i) for s in ins.in)...))))
+        target = ins.out[1]
+        count = nnz(target)
+        operand(s, i) = element(reads[s], nnz(s) == count ? i : 1)
+        loop(count, i -> :($(element(writes[target], i)) = $(OPERATIONS[op].build(em.ref, (operand(s, i) for s in ins.in)...))))
     end
 end
 
@@ -404,16 +407,16 @@ function linear_statements(em::Emission, ins::MXInstruction, out, at, sizes, scr
         Any[:($(helper(Symbol("qr_factor!")))(w, $(em.indices_name), $base, $(at[2]), $scratch)), keep()...,
             :($(helper(Symbol("qr_solve!")))(w, $(em.indices_name), $base, $scratch, $out, $(data.nrhs), $(data.tr)))]
     else
-        n = data.n
-        matrix(first, columns) = :(reshape(view(w, $(first + 1):$(first + n * columns)), $n, $columns))
+        order = data.n
+        matrix(first, columns) = :(reshape(view(w, $(first + 1):$(first + order * columns)), $order, $columns))
         dense = copy_statements(em, Vector{Int}[data.place], Int[at[op === :OP_SOLVE ? 2 : 1]], Int(scratch))
-        factors = :($(library(:lu!))($(matrix(scratch, n)); check = false))
+        factors = :($(em.ref(:Helpers, Symbol("dense_lu!")))($(matrix(scratch, order)), Val($order)))
         if op === :OP_DETERMINANT
             Any[dense..., :($result = $(library(:det))($factors))]
         elseif op === :OP_INVERSE
-            Any[dense..., loop(n * n, i -> :($(element(out, i)) = zero(eltype(w))))...,
-                loop(n, i -> :(w[$(stride(out + 1, n + 1, i))] = one(eltype(w))))...,
-                :($(library(:ldiv!))($factors, $(matrix(out, n))))]
+            Any[dense..., loop(order * order, i -> :($(element(out, i)) = zero(eltype(w))))...,
+                loop(order, i -> :(w[$(stride(out + 1, order + 1, i))] = one(eltype(w))))...,
+                :($(library(:ldiv!))($factors, $(matrix(out, order))))]
         else
             factors = data.tr ? :($(library(:transpose))($factors)) : factors
             Any[dense..., keep()..., :($(library(:ldiv!))($factors, $(matrix(out, data.nrhs))))]
@@ -496,6 +499,9 @@ function table_statements(em::Emission, ins::MXInstruction, out, at, sizes, n, s
     elseif op === :OP_EINSTEIN
         copied = at[1] == out ? Any[] : loop(sizes[1], i -> :($(element(out, i)) = $(element(at[1], i))))
         Any[copied..., indexed(em, data.terms, (kz, kx, ky) -> :($(element(out, kz)) += $(element(at[2], kx)) * $(element(at[3], ky))))...]
+    elseif op === :OP_KRON_CONTRACT && data.dims === nothing
+        Any[loop(n, i -> :($(element(out, i)) = zero(eltype(w))))...,
+            indexed(em, data.terms, (ky, km, kx) -> :($(element(out, ky)) += $(element(at[1], km)) * $(element(at[2], kx))))...]
     elseif op === :OP_KRON_CONTRACT
         ma, na, mb, nb = data.dims
         data.inner ? Any[:($(helper(Symbol("kron_inner!")))(w, $(at[1]), $ma, $na, $(at[2]), $mb, $nb, $out))] :
@@ -601,7 +607,8 @@ end
 
 # A value is written to its work slot, but an input and a constant are read where they
 # are: input `i` in the frame, or as `input_name(i)` with `direct`, a constant of several
-# values in the constant table, and one of equal values as that number. `reads[s]` is the
+# values in the constant table, and one of equal values as that number. Result `j` is
+# written to its frame, or to `output_name(j)` with `direct` and `DIRECT_RESULT` nonzeros or more. `reads[s]` is the
 # place of the value of slot `s`, until an instruction writes the slot. An instruction
 # that reads in the work vector only (see `needs_copy`) first copies such an operand to
 # its slot.
@@ -612,6 +619,7 @@ function body!(em::Emission, alg::MXAlgorithm, name::Symbol; direct::Bool = fals
     offset_in, offset_out, start = frame!(em, alg, own + unused)
     home = start .+ cumsum(alg.slot_nnz) .- alg.slot_nnz
     inputs = direct ? [Place(input_name(i), 0, true) for i in eachindex(offset_in)] : Place.(offset_in)
+    outputs = [direct && n >= DIRECT_RESULT ? Place(output_name(j), 0, false) : Place(offset_out[j]) for (j, n) in enumerate(alg.nnz_out)]
     reads = Place.(home)
     parts = map(alg.instructions) do ins
         if ins.op === :OP_INPUT
@@ -631,7 +639,7 @@ function body!(em::Emission, alg::MXAlgorithm, name::Symbol; direct::Bool = fals
             append!(statements, loop(alg.slot_nnz[s], i -> :($(element(home[s], i)) = $(element(reads[s], i)))))
             reads[s] = Place(home[s])
         end
-        append!(statements, instruction_statements(em, alg, ins, reads, home, start + own, offset_out))
+        append!(statements, instruction_statements(em, alg, ins, reads, home, start + own, outputs))
         for s in ins.out
             s == 0 || (reads[s] = Place(home[s]))
         end
@@ -661,7 +669,11 @@ function body!(em::Emission, switch::SwitchCall, name::Symbol)
     for k in length(switch.cases):-1:1
         chain = Expr(k == 1 ? :if : :elseif, :(trunc(selector) == $(k - 1)), branch(switch.cases[k]), chain)
     end
-    (Any[:(selector = $(element(offset_in[1], 1))), chain], offset_in, offset_out)
+    # CasADi converts the selector to an integer with a cast of C, which gives the smallest
+    # integer for NaN on x86 (the default branch) and zero on ARM (the first case).
+    read = :(selector = $(element(offset_in[1], 1)))
+    arm = :(Sys.ARCH === :aarch64 && isnan(selector) && (selector = zero(selector)))
+    (Any[read, arm, chain], offset_in, offset_out)
 end
 
 # A map runs its body in one loop over the blocks: each turn copies one block of
@@ -687,8 +699,9 @@ Emit the matrix algorithm `alg` with the entry point `name`. `em` holds the
 sub-functions and the tables. `frame` is
 `((offset_in, offset_out, total, direct), statements)`: the layout of the work vector
 and the statements that run the algorithm in it (see `framed_body`). With `direct`,
-the statements read argument `i` as `input_name(i)`, because they are not split into
-sub-functions, which get the work vector only.
+the statements read argument `i` as `input_name(i)` and write a result `j` of
+`DIRECT_RESULT` nonzeros or more to `output_name(j)`, because they are not split into sub-functions, which get the work
+vector only.
 """
 function emission(alg::MXAlgorithm, name::Symbol, chunk_size::ChunkSize, ref)
     em = Emission(name, chunk_size, ref)

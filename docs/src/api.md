@@ -2,15 +2,32 @@
 
 This page and [SciML problems and functions](@ref) list the functions and types of
 CasADiCodegen.jl, grouped by task. The package exports `build_function`,
-`generate_julia`, `CasadiFunction` and `casadi_function`, and `using CasADiCodegen` also gives the names that the front end of CasADi exports, such as `SX`, `MX`, `DM`,
-`Opti`, `jacobian`, `gradient` and `substitute`. The whole front end, with the functions of
-the Python API of CasADi, is the exported module `casadi`, and a CasADi function is a
-`CasADiCodegen.Function`, which `CasadiFunction` makes. The other names of these pages need
-the prefix `CasADiCodegen.`, except `callback`, `integrator` and `rootfinder`, which are
-exported functions of the front end to which the package adds methods; the entries below
-write the prefix for all of them.
+`generate_julia`, `CasadiFunction`, `casadi_function` and `casadi`. The other names below
+are public and need the prefix `CasADiCodegen.`. The exceptions are `callback`,
+`integrator` and `rootfinder`: they are front-end functions to which the package adds
+methods.
 
-## Code generation
+## Differences from CasADi's Python API
+
+`using CasADiCodegen` loads CasADiNative.jl, the Julia front end of CasADi 3.8.2. Its
+calls follow the [CasADi documentation](https://web.casadi.org/docs/) for Python, with
+these differences:
+
+- `SX`, `MX`, `DM`, `jacobian`, `gradient`, `hessian`, `substitute`, `nlpsol`,
+  `integrator`, `rootfinder`, `callback` and the `Opti` functions `Opti`, `variable`,
+  `parameter`, `minimize`, `subject_to`, `bounded`, `set_initial`, `solve` and `value` are
+  exported. Every other function is in the exported module `casadi`, as in Python:
+  `casadi.set_value`, `casadi.sumsqr`.
+- `CasadiFunction` makes a CasADi function, since `Function` is a Julia type; the type of
+  the result is `CasADiCodegen.Function`.
+- Operations have their Julia meaning: `*` is the matrix product, `sin.(x)` and `x .^ 2`
+  act on each element, and `[a; b]` concatenates.
+- Indices start at 1, except in CasADi methods that take the index of an input or output,
+  such as `casadi.sparsity_out(f, 0)`.
+- A chained comparison such as `-2 <= w[1] <= 2` is not a constraint, since Julia
+  evaluates it with `&&`; write `bounded(-2, w[1], 2)`.
+
+## Generate code from a CasADi function
 
 ```@docs
 CasadiFunction
@@ -21,8 +38,8 @@ generate_julia
 
 ## Models written as equations
 
-The submodule `CasADiCodegen.Models` exports these names, which `using CasADiCodegen.Models`
-gives; `SciMLBase.ODEProblem` of a `System` is on [SciML problems and functions](@ref).
+`using CasADiCodegen.Models` gives these names. `SciMLBase.ODEProblem` of a `System` is
+on [SciML problems and functions](@ref).
 
 ```@docs
 CasADiCodegen.Models
@@ -59,24 +76,24 @@ CasADiCodegen.callback(::Any, ::AbstractString, ::Tuple, ::Tuple)
 
 ## SciML solvers inside a model
 
-`integrator` and `rootfinder` are the functions of the CasADi front end. With a
-solver name such as `"cvodes"` or `"kinsol"`, they make a solver object of CasADi
-itself, as in Python. The methods below take a SciML algorithm instead; they exist
-once SciMLBase.jl is loaded, which each SciML solver package does.
+`integrator` and `rootfinder` come from the CasADi front end. With a solver name such
+as `"cvodes"` or `"kinsol"`, they make a CasADi solver object, as in Python. The
+methods below take a SciML algorithm instead. They exist once SciMLBase.jl is loaded,
+which every SciML solver package does.
 
 ```@docs
 CasADiCodegen.integrator(::AbstractString, ::SciMLBase.AbstractODEAlgorithm, ::Any, ::Real, ::Real)
 CasADiCodegen.rootfinder(::AbstractString, ::SciMLBase.AbstractNonlinearAlgorithm, ::CasADiCodegen.Function)
 ```
 
-## Solvers of CasADi in generated code
+## Replace CasADi solvers in generated code
 
 ```@docs
 CasADiCodegen.Solvers
 CasADiCodegen.Solver
 ```
 
-## Linearization, the order of equations and index reduction
+## Linearize, order equations and reduce the index
 
 ```@docs
 CasADiCodegen.linearization
@@ -85,7 +102,7 @@ CasADiCodegen.block_triangular_form
 CasADiCodegen.reduce_index
 ```
 
-## Discontinuous models
+## Find and smooth switches in a model
 
 ```@docs
 CasADiCodegen.nonsmooth_operations
@@ -97,14 +114,14 @@ CasADiCodegen.smooth_min
 CasADiCodegen.smoothed
 ```
 
-## Automatic differentiation rules and sparse matrices
+## AD rules and sparse patterns
 
 ```@docs
 CasADiCodegen.differentiable
 SparseArrays.SparseMatrixCSC(::CasADiCodegen.Sparsity)
 ```
 
-## Inspection
+## Count operations and trace NaNs
 
 ```@docs
 CasADiCodegen.instruction_histogram

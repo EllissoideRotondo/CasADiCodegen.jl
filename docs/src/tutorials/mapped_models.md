@@ -180,7 +180,7 @@ after a chain of three masses had compiled the package itself:
 
 Expanded code has the fastest calls at each of these sizes, so it suits a short chain or a
 model that is solved many times, for which the cache on disk also removes the repeated
-compilation (see [Large functions and the cache on disk](@ref)). Matrix code compiles in a
+compilation (see [Speed up compilation of large models](@ref)). Matrix code compiles in a
 time that does not depend on `N` and needs one keyword, but its Jacobian is the slowest.
 The assembled Jacobian compiles fastest and takes two to three times as long per call as the
 expanded one, at the price of the index computation above.

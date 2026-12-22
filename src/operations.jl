@@ -28,6 +28,10 @@ is_stored(a) = false""",
     # and the call of a Julia function, which keeps its own bounds checks.
     :static => "static(::Type{S}, x::Tuple) where {S} = StaticArrays.SArray{S,promote_type(map(typeof, x)...),length(S.parameters),length(x)}(x)",
     :checked => "checked(f, arguments...) = f(arguments...)",
+    # A result that shares memory with an argument is refused: the code reads the arguments
+    # in place while it writes the results, and zeroes a sparse result before it reads them.
+    :aliased => "aliased(r, a) = r isa AbstractArray && a isa AbstractArray && Base.mightalias(r, a)",
+    :alias_error => "@noinline alias_error(name::String) = throw(ArgumentError(string(name, \": a result array shares memory with an argument; pass separate arrays\")))",
     # The error of a wrong number or size of arrays in a call of generated code. It is a
     # function of its own, so that the checks keep the code of a call small enough to inline.
     # Its arguments have concrete types, so that the count is not boxed and a call of
@@ -35,14 +39,16 @@ is_stored(a) = false""",
     :shape_error => "@noinline shape_error(message::String, count::Int) = throw(ArgumentError(string(message, count)))",
     # The place of `x` in the rising grid `w[grid+1:grid+n]`, from zero, as the CasADi routine `casadi_low`:
     # mode 0 searches from the start, mode 1 computes the place in a grid with equal steps, and mode 2
-    # halves the range. A value that is no number, or too large for a whole number, has the place 0 in
-    # mode 1, as on the processors where the conversion of C gives the smallest whole number.
+    # halves the range. In mode 1 the place of a value that is no number, or too large for a whole
+    # number, follows the conversion of C on the processor: the smallest whole number on x86, so
+    # the place 0; on ARM, 0 for NaN and the nearest whole number otherwise.
     :low => """
 function low(w, grid, n, x, mode)
     if mode == 1
         first = w[grid+1]
         v = (x - first) * (n - 1) / (w[grid+n] - first)
-        return abs(v) < 9.2e18 ? clamp(trunc(Int, v)::Int, 0, n - 2) : 0
+        abs(v) < 9.2e18 && return clamp(trunc(Int, v)::Int, 0, n - 2)
+        return Sys.ARCH === :aarch64 && v > 0 ? n - 2 : 0
     elseif mode == 2
         (n < 2 || x < w[grid+2]) && return 0
         x > w[grid+n] && return n - 2
@@ -635,16 +641,37 @@ const DUMP_COUNT = Dict{String,Int}()
 const DUMP_LOCK = ReentrantLock()
 function write_matrix(base, nrow, ncol, rows, columns, values)
     count = lock(() -> (DUMP_COUNT[base] = get(DUMP_COUNT, base, -1) + 1), DUMP_LOCK)
+    # CasADi writes the file in text mode, so its lines end with CR LF on Windows.
+    newline = Sys.iswindows() ? "\\r\\n" : "\\n"
     open(string(base, ".", lpad(count, 6, "0"), ".mtx"), "w") do io
-        println(io, "%%MatrixMarket matrix coordinate real general")
-        println(io, nrow, " ", ncol, " ", length(values))
+        print(io, "%%MatrixMarket matrix coordinate real general", newline)
+        print(io, nrow, " ", ncol, " ", length(values), newline)
         for k in eachindex(values)
             x = values[k]
-            println(io, rows[k], " ", columns[k], " ", x isa Float64 ? Base.Ryu.writeexp(x, 16) : x)
+            print(io, rows[k], " ", columns[k], " ", x isa Float64 ? Base.Ryu.writeexp(x, 16) : x, newline)
         end
     end
     nothing
 end""",
+    # The LU factors of a dense `n` by `n` matrix of the work vector, with a pivot vector of the task
+    # for each size, so
+    # that a determinant, inverse or solve allocates nothing. `lu!` gives the same factors
+    # through LAPACK, but with a new pivot vector at each call; another element type, such as
+    # a dual number, takes `lu!`.
+    Symbol("dense_lu!") => """
+struct Pivots{N} end
+function pivot_vector(::Val{N}) where {N}
+    storage = task_local_storage()
+    p = get(storage, Pivots{N}, nothing)
+    p isa Vector{LinearAlgebra.BlasInt} && return p
+    storage[Pivots{N}] = Vector{LinearAlgebra.BlasInt}(undef, N)
+end
+function dense_lu!(A::StridedMatrix{T}, n::Val) where {T<:LinearAlgebra.BlasFloat}
+    ipiv = pivot_vector(n)::Vector{LinearAlgebra.BlasInt}
+    factors, pivots, info = LinearAlgebra.LAPACK.getrf!(A, ipiv; check = false)
+    LinearAlgebra.LU{T,typeof(factors),Vector{LinearAlgebra.BlasInt}}(factors, pivots, info)
+end
+dense_lu!(A, ::Val) = LinearAlgebra.lu!(A; check = false)""",
     :workspace => """
 struct Workspace{K,T} end
 function workspace(::Type{K}, ::Type{T}, n::Int) where {K,T}
@@ -684,6 +711,7 @@ is_stored(::SparseArrays.SparseMatrixCSC) = true"""
 
 "The helper functions of `HELPER_SOURCE`, defined for use by this package."
 module Helpers
+import LinearAlgebra
 import SpecialFunctions
 import StaticArrays
 import StaticArraysCore

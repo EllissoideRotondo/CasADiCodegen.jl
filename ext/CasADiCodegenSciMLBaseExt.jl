@@ -182,109 +182,85 @@ function jumped!(integrator, s::GridSolver, x0, q, jump!)
 end
 
 """
-    integrator(name, alg, dae, t0, tf; specialize, adjoint = false, mass, nonsmooth = :warn,
-               modes = nothing, switches = nothing, switch_times = false, options...) -> CasADiCodegen.Function
-    integrator(name, alg, dae, t0, times::AbstractVector; specialize, adjoint = false, nonsmooth = :warn,
-               modes = nothing, switches = nothing, options...) -> CasADiCodegen.Function
-    integrator(name, alg, dae; specialize, adjoint = false, mass, direction = 0, interp_points = 10,
-               events = 1, terminal = true, exact = true, nonsmooth = :warn,
-               modes = nothing, switches = nothing, switch_times = false, options...) -> CasADiCodegen.Function
+    integrator(name, alg, dae, t0, tf; keywords...) -> CasADiCodegen.Function
+    integrator(name, alg, dae, t0, times::AbstractVector; keywords...) -> CasADiCodegen.Function
+    integrator(name, alg, dae; keywords...) -> CasADiCodegen.Function
 
 Make a CasADi function that integrates an ordinary differential equation with the SciML
 algorithm `alg`, for example `Vern9()` of OrdinaryDiffEqVerner.jl. CasADi differentiates
-the function to any order, and `build_function` emits code that calls the solver directly.
-
-The times select the form of the function. `p` is absent when the model has no parameters.
+it to any order. The times select the form of the function; `p` is absent when the model
+has no parameters, and a model with quadratures returns them as a second result.
 
 | Call                                    | Function           | Result                                        |
 |-----------------------------------------|--------------------|-----------------------------------------------|
 | `integrator(name, alg, dae, t0, tf)`    | `F(x0, p)`         | the state at `tf`                             |
 | `integrator(name, alg, dae, t0, times)` | `F(x0, p)`         | a matrix; column `k` is the state at `times[k]` |
-| `integrator(name, alg, dae)`            | `G(x0, p, t0, tf)` | the state at `tf`; CasADi also differentiates by the two times |
+| `integrator(name, alg, dae)`            | `G(x0, p, t0, tf)` | the state at `tf`, also differentiable by the times |
 
-With free times, `tf` can be before `t0` or equal to it. The times of the vector `times`
-can be in any order and on both sides of `t0`. One run of the solver, which stops at
-each time, gives the states at all the times after `t0`, and one more those before it;
-`options` must not hold a saving option, such as `saveat` or `tstops`. A model with
-quadratures returns them as a second result.
+`dae` is a dictionary as for CasADi's integrators: the state `"x"` and its derivative
+`"ode"`, dense columns, and optionally the parameters `"p"`, the time `"t"` and the
+integrands `"quad"`. With free times, `"zero"` is a column of event functions and
+`"transition"` the state after an event, one column or one column per event function.
+The times are finite, `t0` and `tf` differ with fixed times, and the times of `times` may
+come in any order on both sides of `t0`. `options` must not hold a saving option, such as
+`saveat` or `tstops`.
 
-# Arguments
-- `name`: the name of the CasADi function, a valid identifier.
-- `dae`: a dictionary as for the CasADi integrators. It holds the state `"x"` and its
-  derivative `"ode"`, both dense column vectors. Optional entries are the parameters `"p"`,
-  the time `"t"` and the integrands `"quad"`. With free times, the entry `"zero"` is a
-  column of event functions, and `"transition"` is the state after an event: one column,
-  or one column per event function.
-- `t0`, `tf`, `times`: finite times. `t0` and `tf` must be different.
+With an event function, the function returns the state at the event, the quadratures,
+and the event time `te` (a vector for `events > 1`); with several event functions, the
+index `ie` of the function of each event; with `exact = false`, the number `ne` of events,
+where a missing event has the time `tf` and the index 0. A zero at the initial time is not
+an event. See [Stop at an event](@ref events).
 
 # Keywords
-- `specialize = SciMLBase.FullSpecialize`: the specialization of the SciML problem. With
-  `SciMLBase.AutoSpecialize` the solver is compiled once for all integrators, and the runs
-  are slower.
-- `adjoint = false`: with `true`, a reverse derivative comes from an integrator of the
-  adjoint equations, which runs from the final time back to the initial time. Its cost
-  does not grow with the number of parameters.
-- `mass`: the diagonal of the mass matrix of a model with algebraic states: 0 for an
-  algebraic state and 1 for the others. The element of `"ode"` for an algebraic state is
-  the residual of an algebraic equation, and its initial value is a guess. `alg` must
-  accept a mass matrix, as `Rodas5P()` of OrdinaryDiffEqRosenbrock.jl does. A vector of
-  times is not supported with it.
-- `direction = 0`: the change of sign of an element of `"zero"` that is an event: any with 0, from
-  negative to positive with 1, and from positive to negative with -1.
-- `interp_points = 10`: the number of points of each step at which the solver looks for
-  the change of sign, besides the end of the step.
-- `events = 1`: the number of events that the integration passes.
-- `terminal = true`: the integration ends at the last event. With `false` it applies the
-  transition there too and goes on to `tf`.
-- `exact = true`: a call throws when fewer than `events` events come before `tf`. With
-  `false` it passes at most `events` events and returns their count.
-- `nonsmooth = :warn`: what a switch in `"ode"` or `"quad"` gives when its operand depends
-  on the state, or on the time and a parameter together: a warning when the integrator is
-  built, an `ArgumentError` with `:error`, or nothing with `:ignore`. A switch is an
-  operation such as a comparison, `sign` or `abs`;
-  [Discontinuous models](@ref discontinuities) lists them all. The values are right, but
-  CasADi differentiates such an operation branch by branch, so the derivatives miss the
-  jump of the state transition matrix (STM) at the switching time.
-- `modes = nothing`: the pair `m => S` of a model that switches between modes. `m` is a
-  column of symbols of the type of the state, which `"ode"` and `"quad"` use in place of the
-  sign of the switching functions `S`, a column of the same size: a mode is +1 where its
-  switching function is positive and -1 where it is negative. Each change of sign of `S`
-  is an event that flips its mode, so the derivatives have the jump of the STM at the
-  switching time. The initial mode is the sign of `S` at `t0`, or on the surface the mode
-  whose flow leaves it. The inputs and the results are those of the model without modes,
-  except for the results that `switch_times` adds. A call throws when the flow slides on
-  a surface, or when a mode and its switching function disagree at an output time.
-- `switches = nothing`: an upper bound on the number of switches between `t0` and `tf`, or
-  between two output times of `times`; a call throws when more come. `modes` requires it,
-  and it requires `modes`: otherwise `integrator` throws `ArgumentError`. `events` counts
-  the events of `"zero"` only, and needs the exact number.
-- `switch_times = false`: with `true`, the results end with the switch times `ts`
-  (`switches` of them; a missing switch has the time `tf`), the index `is` of the
-  switching function of each with more than one mode, and their number `ns`. A vector of
-  times does not support it.
+- `specialize = SciMLBase.FullSpecialize`: with `SciMLBase.AutoSpecialize` the solver is
+  compiled once for all integrators, and the runs are slower.
+- `adjoint = false`: with `true`, a reverse derivative comes from the adjoint equations,
+  integrated back from the final time.
+- `mass`: the diagonal of the mass matrix of a model with algebraic states, 0 for an
+  algebraic state; its element of `"ode"` is a residual, and its initial value a guess.
+  `alg` must accept a mass matrix, as `Rodas5P()` does. Not with a vector of times.
+- `direction = 0`: the sign change of `"zero"` that is an event: any with 0, upward with
+  1, downward with -1.
+- `interp_points = 10`: the points of each step, besides its end, at which the solver
+  looks for a sign change.
+- `events = 1`, `terminal = true`, `exact = true`: the number of events to pass; whether
+  the integration ends at the last one or applies its transition and goes on to `tf`;
+  whether fewer events before `tf` throw, or `events` is an upper bound.
+- `nonsmooth = :warn`: a switch on the state in `"ode"` or `"quad"`, such as a comparison,
+  `sign` or `abs`, gives a warning when the integrator is built, an `ArgumentError` with
+  `:error`, or nothing with `:ignore`: its derivatives miss the jump at the switching time
+  (see [Get correct derivatives from a model with switches](@ref discontinuities)).
+- `modes = nothing`, `switches = nothing`, `switch_times = false`: a model that switches
+  between modes, `m => S`, with `"ode"` using the modes `m` in place of the signs of the
+  switching functions `S`; an upper bound on the switches per interval; and the switch
+  times `ts`, indices `is` and count `ns` as further results. The derivatives then have
+  the jump at each switch; see [Locate the switches exactly with `modes`](@ref).
 - `options...`: options of the solver, for example `abstol`, `reltol` and `maxiters`.
 
-With an event function, the function returns the state at the event, the quadratures if
-the model has them, and the event time `te`; `te` is a vector with `events` more than 1.
-With several event functions, the result `ie` follows: for each event, the index from 1 of
-the event function that changed its sign. With `exact = false`, the last result `ne` is the
-number of events, and a missing event has the time `tf` and the index 0. A zero at the
-initial time is not an event.
+Throws an `ArgumentError` when the integrator is built for `modes` without `switches` or
+the reverse, for `switch_times` or `mass` with a vector of times, and with
+`nonsmooth = :error` for a switch on the state. A call throws when fewer than `events`
+events come with `exact = true`, when more switches come than `switches`, and when the
+flow slides on a switching surface.
 
-See [Integrate a differential equation](@ref) and [Stop at an event](@ref events).
+See [Integrate a differential equation](@ref).
 
 # Examples
 ```julia
 using CasADiCodegen
 using OrdinaryDiffEqVerner: Vern9
 
-x, mu = MX.sym("x", 4), MX.sym("mu")
+x = MX.sym("x", 4)
+mu = MX.sym("mu")
 r3 = (x[1]^2 + x[2]^2)^1.5
-model = Dict("x" => x, "p" => mu, "ode" => vcat(x[3], x[4], -mu * x[1] / r3, -mu * x[2] / r3))
+ode = vcat(x[3], x[4], -mu * x[1] / r3, -mu * x[2] / r3)
+model = Dict("x" => x, "p" => mu, "ode" => ode)
 F = integrator("F", Vern9(), model, 0.0, 3.0; abstol = 1e-13, reltol = 1e-13)
 
-x0, p = MX.sym("x0", 4), MX.sym("p")
-f = CasadiFunction("f", [x0, p], [F(x0, p), jacobian(F(x0, p), x0)])
+x0 = MX.sym("x0", 4)
+p = MX.sym("p")
+xf = F(x0, p)
+f = CasadiFunction("f", [x0, p], [xf, jacobian(xf, x0)])
 ```
 """
 function CasADiCodegen.integrator(name::AbstractString, alg::SciMLBase.AbstractODEAlgorithm, dae, t0::Real, tf::Real;
@@ -759,28 +735,32 @@ Make a CasADi function that solves `f(z, p1, p2, ...) = 0` for `z` with the SciM
 `alg`, for example `SimpleNewtonRaphson()` of SimpleNonlinearSolve.jl. The function takes a
 first guess of `z` and the other arguments of `f`, and returns the root.
 
-`f` is a CasADi function with dense arguments. Its first argument `z` is a column vector
-that is not empty, and its only result, the residual, has the size of `z`. `name` is a
+`f` is a CasADi function with dense arguments. Its first argument `z` is a non-empty
+column vector, and its only result, the residual, has the size of `z`. `name` is a
 valid identifier. The `options` go to the solver, for example `abstol` and `maxiters`.
 
 Up to 16 unknowns the solver works on static arrays and differentiates the residual
-itself. With more unknowns it works on vectors and gets the dense Jacobian of the
+itself. With more unknowns it works on vectors and gets the dense Jacobian from the
 generated code.
 
 CasADi differentiates the root to any order by the implicit function theorem.
-`build_function` emits code that calls the solver directly. See [Solve an equation](@ref).
+`build_function` emits code that calls the solver directly. See
+[Solve a nonlinear equation inside a model](@ref).
 
 # Examples
 ```julia
 using CasADiCodegen
 using SimpleNonlinearSolve: SimpleNewtonRaphson
 
-E, M, e = SX.sym("E"), SX.sym("M"), SX.sym("e")
+E = SX.sym("E")
+M = SX.sym("M")
+e = SX.sym("e")
 kepler = CasadiFunction("kepler", [E, M, e], [E - e * sin(E) - M])
 anomaly = rootfinder("anomaly", SimpleNewtonRaphson(), kepler; abstol = 1e-14)
 
-m, ec = MX.sym("m"), MX.sym("ec")
-f = CasadiFunction("f", [m, ec], [anomaly(m, m, ec)])    # the mean anomaly is the first guess
+m = MX.sym("m")
+ec = MX.sym("ec")
+f = CasadiFunction("f", [m, ec], [anomaly(m, m, ec)])   # the mean anomaly is the guess
 ```
 """
 function CasADiCodegen.rootfinder(name::AbstractString, alg::SciMLBase.AbstractNonlinearAlgorithm, f::CasADiCodegen.Function; options...)
@@ -1055,7 +1035,7 @@ end
 
 # Names of the variables of a solution, from the names of the symbols of CasADi.
 
-const SII = SciMLBase.SymbolicIndexingInterface
+import SymbolicIndexingInterface as SII
 
 """
     element_names(f, i) -> Vector{Symbol} or nothing
@@ -1219,7 +1199,7 @@ function named_system(f::CasADiCodegen.Function, arguments, values, time::Bool, 
     # A parameter symbol of several elements is also one parameter, the vector of its elements.
     taken = Set([states; parameters; clock; outputs; elements])
     blocks = Dict{Symbol,UnitRange{Int}}(filter(block -> first(block) ∉ taken, symbol_blocks(parameters)))
-    cache = time ? SciMLBase.SymbolCache(states, parameters, only(clock)) : SciMLBase.SymbolCache(states, parameters)
+    cache = time ? SII.SymbolCache(states, parameters, only(clock)) : SII.SymbolCache(states, parameters)
     (; sys = Names(cache, isempty(values) ? Dict{Symbol,Any}() : observed_functions(f, arguments, values, codegen), blocks))
 end
 
@@ -1229,82 +1209,63 @@ end
                           split_above = nothing, optlevel = nothing, expand = true, cache = false, initialization = nothing,
                           solved_parameters = Symbol[], options...)
 
-Make the SciML function of the ordinary differential equation whose right side is the
-CasADi function `f(u)`, `f(u, p)` or `f(u, p, t)`. It holds generated code for the right
-side and for its Jacobians by the state (`jac`) and by the parameters (`paramjac`).
+Make the SciML function of the ODE whose right side is the CasADi function `f(u)`,
+`f(u, p)` or `f(u, p, t)`. It holds generated code for the right
+side and for its Jacobians by the state (`jac`) and by the parameters (`paramjac`), which
+`jac = false` or `paramjac = false` leaves out.
 
-The first result of `f` is the right side, a column vector of the size of its first
-argument. Each further result, a column vector, is an observed variable. Set `jac` or
-`paramjac` to `false` to leave that Jacobian out.
+The first result of `f` is the right side, a column of the size of its first argument;
+each further result, a column, is an observed variable. The states, the parameters, the
+time and the observed variables have the names of the scalar symbols and of the results of
+`f`, so a solution and a problem are indexed by name; a vector parameter is also one
+parameter by its own name. A function of the time without parameters takes an empty
+parameter argument, such as `SX(0, 1)`. A `sys` among the `options` replaces the names.
+See [Use the generated code with SciML packages](@ref) for the naming rules.
 
-The function has the names of the symbols of `f` as its `sys`, so that `solution[:x]`,
-`remake(problem; p = [:k => 2.0])`, `problem.ps[:k]` and the observed function
-`SymbolicIndexingInterface.observed(problem, :x)` of a state, a parameter or a further
-result work:
+# Keywords
+- `sparse = false`: with `true`, the function has a `jac_prototype`, a `SparseMatrixCSC`
+  with the pattern of the Jacobian, into whose stored values `jac` writes. It needs
+  SparseArrays.jl loaded, `jac = true` and `inplace = true`. The Jacobians also have an
+  out-of-place method `jac(u, p, t)`, dense or of that pattern.
+- `inplace = false`: out-of-place functions that return an `SVector` for the right side
+  and an `SMatrix` for each Jacobian, for an `SVector` state.
+- `specialize = SciMLBase.FullSpecialize`: with `SciMLBase.AutoSpecialize`, the solver
+  compiled for one model serves the next (see
+  [Solver compile time for each new model](@ref)).
+- `initialization = nothing`: a CasADi function with the arguments of `f` whose first
+  result holds conditions `c(u, p, t) = 0` on the initial values, which the default
+  `initializealg` solves with the algebraic equations (the zero rows of `mass_matrix`)
+  before the first step. The unknowns are the state, whose values are a guess, and the
+  parameters in `solved_parameters`, by name or by place; see
+  [`initialization_problem`](@ref CasADiCodegen.initialization_problem) and
+  [Initialize differential-algebraic equations](@ref).
+- `chunk_size`, `split_above`, `optlevel`, `expand` and `cache` go to
+  [`build_function`](@ref CasADiCodegen.build_function), the other `options` to
+  `SciMLBase.ODEFunction`.
 
-- The states, the parameters and the time have the names of the scalar symbols of the
-  arguments of `f`. The elements of one symbol of several elements, such as
-  `MX.sym("x", 2)`, are `x_0` and `x_1`, as CasADi names the elements of `SX.sym("x", 2)`.
-  A parameter symbol of several elements is also one parameter by its own name, so that
-  `remake(problem; p = [:x => [1.0, 2.0]])` replaces all its elements. Without a third
-  argument the time is `t`.
-
-A function of the time without parameters takes an empty parameter argument, such as
-`SX(0, 1)`; its problem then needs no parameters.
-- An observed variable has the name of its result (see `casadi.name_out`). A result of more
-  than one element `y` also gives `y_0`, `y_1`, ..., one per element.
-
-A function whose arguments are not made of named symbols, or whose names occur twice,
-gets no names, and then a further result throws an `ArgumentError`. A `sys` among the
-`options` replaces the names and the observed variables. With `sparse = true` the function has a
-`jac_prototype`: a `SparseMatrixCSC` with the sparsity pattern of the Jacobian, into whose
-stored values `jac` writes. It needs SparseArrays.jl loaded and `jac = true`. Besides the
-in-place `jac(J, u, p, t)`, the Jacobians have the out-of-place method `jac(u, p, t)`, which
-returns a new matrix: dense, or with `sparse = true` a sparse matrix of the pattern of
-`jac_prototype`.
-
-With `inplace = false` the functions are out of place and return static arrays: an
-`SVector` for the right side and an `SMatrix` for each Jacobian, also of one row or one
-column. Use it with an `SVector` state. Each of these arrays holds at most 1024
-elements, so `jac = true` allows at most 32 states; a larger function throws an
-`ArgumentError`. `specialize` is the specialization of the SciML
-function: `SciMLBase.AutoSpecialize` lets OrdinaryDiffEq.jl wrap the in-place functions of
-a `Vector{Float64}` state, so that the solver code compiled for one model serves the next
-one; an explicit solver wraps them only with `jac = false`. `chunk_size`, `split_above`,
-`optlevel`, `expand` and `cache` go to [`build_function`](@ref CasADiCodegen.build_function).
-
-`initialization` is a CasADi function with the arguments of `f` whose first result, a
-column vector, holds conditions `c(u, p, t) = 0` on the initial values. With it the
-function has an `initialization_data`, from which the default `initializealg` of
-OrdinaryDiffEq.jl solves the algebraic equations of `f` and the conditions together before
-the first step. The algebraic equations are the rows of zeros of the option `mass_matrix`.
-The unknowns are the state, whose values in the problem are a guess, and the parameters in
-`solved_parameters`, given by name or by place. The initialization problem is a
-`NonlinearProblem` when it has as many equations as unknowns, and a
-`NonlinearLeastSquaresProblem` otherwise; see
-[`initialization_problem`](@ref CasADiCodegen.initialization_problem). A condition on a
-derivative calls `f` on the arguments of `initialization`. With
-`specialize = SciMLBase.AutoSpecialize`, functions of one `f` with other conditions have one
-type, so that the solvers compiled for the first serve the others.
-
-The default nonlinear solver of OrdinaryDiffEq.jl needs OrdinaryDiffEqNonlinearSolve.jl
-loaded, and starts with Broyden's method, which does not use the generated Jacobian and
-can leave the guess for another solution. A method that uses it is given as
-`initializealg = SciMLBase.OverrideInit(; nlsolve = TrustRegion())`, to `solve` or to the
-problem.
-
-The other `options` go to `SciMLBase.ODEFunction`. See
-[Give a CasADi function to a SciML problem](@ref).
+Throws an `ArgumentError` if a further result of `f` has no name to take (its arguments
+are not made of named symbols, or a name occurs twice), if `sparse = true` comes with
+`jac = false` or `inplace = false` or without SparseArrays.jl, or with `inplace = false` if
+an array has more than 1024 elements, which allows at most 32 states with `jac`.
 
 # Examples
 ```julia
 using CasADiCodegen
 import SciMLBase
 
-x, v, k, t = SX.sym("x"), SX.sym("v"), SX.sym("k"), SX.sym("t")
-rhs = CasadiFunction("rhs", [vcat(x, v), k, t], [vcat(v, -k * x), (v^2 + k * x^2) / 2],
-                     ["u", "k", "t"], ["du", "energy"])
-problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(rhs), [1.0, 0.0], (0.0, pi), [4.0])
+x = SX.sym("x")
+v = SX.sym("v")
+k = SX.sym("k")
+t = SX.sym("t")
+u = vcat(x, v)
+du = vcat(v, -k * x)
+energy = (v^2 + k * x^2) / 2
+rhs = CasadiFunction("rhs", [u, k, t], [du, energy], ["u", "k", "t"], ["du", "energy"])
+f = SciMLBase.ODEFunction(rhs)
+u0 = [1.0, 0.0]
+tspan = (0.0, pi)
+p = [4.0]
+problem = SciMLBase.ODEProblem(f, u0, tspan, p)
 # After `solution = solve(problem, Tsit5())`: solution[:x], solution[:energy]
 ```
 """
@@ -1353,12 +1314,12 @@ end
                           sparse = false, inplace = true, specialize = SciMLBase.FullSpecialize,
                           chunk_size = nothing, split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
-Make the SciML function of the stochastic differential equation `du = f(u, p, t) dt + g(u, p, t) dW`
-from the CasADi functions `f` of the drift and `g` of the noise. It holds generated code for
-the drift, the noise and the Jacobians of the drift.
+Make the SciML function of the stochastic differential equation
+`du = f(u, p, t) dt + g(u, p, t) dW` from the CasADi drift `f` and noise `g`. It holds
+generated code for the drift, the noise and the Jacobians of the drift.
 
 `f` is as for [`ODEFunction`](@ref SciMLBase.ODEFunction(::CasADiCodegen.Function)), and the
-keywords have the meaning that they have there; its further results are observed variables.
+keywords mean the same as there; its further results are observed variables.
 `g` has the arguments of `f` and one result with a row per state:
 
 - a column vector gives diagonal noise, with one Wiener process per state, or scalar noise,
@@ -1370,18 +1331,23 @@ keywords have the meaning that they have there; its further results are observed
   [`SDEProblem`](@ref SciMLBase.SDEProblem(::CasADiCodegen.Function, ::CasADiCodegen.Function, ::Any, ::Any))
   makes.
 
-The noise `g(out, u, p, t)` writes a dense matrix or a `SparseMatrixCSC` of any pattern, which
-then takes the sparsity pattern of `g`. Its out-of-place method `g(u, p, t)` returns a new vector or matrix. With
-`inplace = false` the noise returns an `SVector` or an `SMatrix`.
+The noise `g(out, u, p, t)` writes a dense matrix or a `SparseMatrixCSC` of any pattern,
+which then takes the sparsity pattern of `g`. Its out-of-place method `g(u, p, t)` returns
+a new vector or matrix. With `inplace = false` the noise returns an `SVector` or an
+`SMatrix`.
 
 # Examples
 ```julia
 using CasADiCodegen
 import SciMLBase
 
-x, mu, sigma, t = SX.sym("x"), SX.sym("mu"), SX.sym("sigma"), SX.sym("t")
-drift = CasadiFunction("drift", [x, vcat(mu, sigma), t], [mu * x])
-noise = CasadiFunction("noise", [x, vcat(mu, sigma), t], [sigma * x])
+x = SX.sym("x")
+mu = SX.sym("mu")
+sigma = SX.sym("sigma")
+t = SX.sym("t")
+q = vcat(mu, sigma)
+drift = CasadiFunction("drift", [x, q, t], [mu * x])
+noise = CasadiFunction("noise", [x, q, t], [sigma * x])
 f = SciMLBase.SDEFunction(drift, noise)          # geometric Brownian motion
 ```
 """
@@ -1407,8 +1373,8 @@ noise `g` from the initial state `u0` over `tspan`. The function of the problem 
 with the keywords before `options`, which go to `SciMLBase.SDEProblem`.
 
 For a noise matrix, the problem has a `noise_rate_prototype` of zeros of the size of `g`:
-a `Matrix`, with `sparse = true` a `SparseMatrixCSC` of the sparsity pattern of `g`, and with
-`inplace = false` an `SMatrix`. An option `noise_rate_prototype` replaces it.
+a `Matrix`, with `sparse = true` a `SparseMatrixCSC` with the sparsity pattern of `g`, and
+with `inplace = false` an `SMatrix`. An option `noise_rate_prototype` replaces it.
 
 # Examples
 ```julia
@@ -1418,8 +1384,11 @@ using StochasticDiffEqLowOrder: LambaEM
 
 x = SX.sym("x", 2)
 drift = CasadiFunction("drift", [x], [-x])
-noise = CasadiFunction("noise", [x], [[0.1 * x[1] 0.0 0.2; 0.0 0.3 * x[2] 0.2]])   # three Wiener processes
-problem = SciMLBase.SDEProblem(drift, noise, [1.0, 1.0], (0.0, 1.0))
+G = [0.1 * x[1] 0.0 0.2; 0.0 0.3 * x[2] 0.2]       # three Wiener processes
+noise = CasadiFunction("noise", [x], [G])
+u0 = [1.0, 1.0]
+tspan = (0.0, 1.0)
+problem = SciMLBase.SDEProblem(drift, noise, u0, tspan)
 solution = SciMLBase.solve(problem, LambaEM(); seed = 1)
 ```
 """
@@ -1499,10 +1468,11 @@ CasADi function `f(u)`, `f(u, p)` or `f(u, p, t)`. It holds generated code for t
 The first result of `f` is the next state, a column vector of the size of its first
 argument. The solver `FunctionMap` of OrdinaryDiffEqFunctionMap.jl calls the map with the
 time of the next state, `t + dt`. Each further result, a column vector, is an observed
-variable, which a solution computes from each saved state at the time of that state. The states, the parameters, the time and the observed
-variables have names as for [`ODEFunction`](@ref SciMLBase.ODEFunction(::CasADiCodegen.Function)),
-and the keywords have the meaning that they have there. With `inplace = false` the map
-returns an `SVector`. The other `options` go to `SciMLBase.DiscreteFunction`.
+variable, which a solution computes from each saved state at the time of that state. The
+states, the parameters, the time and the observed variables have names as for
+[`ODEFunction`](@ref SciMLBase.ODEFunction(::CasADiCodegen.Function)), and the keywords
+mean the same as there. With `inplace = false` the map returns an `SVector`. The other
+`options` go to `SciMLBase.DiscreteFunction`.
 
 # Examples
 ```julia
@@ -1511,9 +1481,14 @@ import SciMLBase
 
 using OrdinaryDiffEqFunctionMap: FunctionMap
 
-x, r = SX.sym("x"), SX.sym("r")
+x = SX.sym("x")
+r = SX.sym("r")
 logistic = CasadiFunction("logistic", [x, r], [r * x * (1 - x)])
-problem = SciMLBase.DiscreteProblem(SciMLBase.DiscreteFunction(logistic), [0.2], (0.0, 50.0), [3.2])
+f = SciMLBase.DiscreteFunction(logistic)
+u0 = [0.2]
+tspan = (0.0, 50.0)
+p = [3.2]
+problem = SciMLBase.DiscreteProblem(f, u0, tspan, p)
 solution = SciMLBase.solve(problem, FunctionMap())
 solution[:x]
 ```
@@ -1532,8 +1507,8 @@ end
                               inplace = true, specialize = SciMLBase.FullSpecialize, chunk_size = nothing,
                               split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
-Make the SciML problem of the map `u⁺ = f(u, p, t)` from the initial state `u0` over `tspan`.
-The function of the problem is
+Make the SciML problem of the map `u⁺ = f(u, p, t)` from the initial state `u0` over
+`tspan`. The function of the problem is
 [`DiscreteFunction(f)`](@ref SciMLBase.DiscreteFunction(::CasADiCodegen.Function)) with the
 keywords before `options`, which go to `SciMLBase.DiscreteProblem`. `FunctionMap` steps with
 `dt = 1` unless `solve` receives another `dt`.
@@ -1586,8 +1561,9 @@ then satisfy their equations. `IDSolve` adapts its steps to the convergence of t
 nonlinear solver unless it receives `adaptive = false` and a `dt`.
 
 The states have the names of the elements of `u⁺`, and the parameters and the time those
-of `p` and `t`, as for [`ODEFunction`](@ref SciMLBase.ODEFunction(::CasADiCodegen.Function)),
-whose keywords have the same meaning here. With `inplace = false` the residual returns an
+of `p` and `t`, as for
+[`ODEFunction`](@ref SciMLBase.ODEFunction(::CasADiCodegen.Function)), whose keywords have
+the same meaning here. With `inplace = false` the residual returns an
 `SVector`; `IDSolve` does not take that form, since it writes the state in place. The
 other `options` go to `SciMLBase.ImplicitDiscreteFunction`.
 """
@@ -1746,7 +1722,8 @@ the width of a smoothed switch falling toward zero. The method exists once SciML
 loaded.
 
 `parameter` is an `Integer`, the place of the parameter in `problem.p`, a vector, or a
-`Symbol` or a `String`, the name of a parameter of the problem. A problem whose function is the
+`Symbol` or a `String`, the name of a parameter of the problem. A problem whose function
+is the
 [`NonlinearFunction`](@ref SciMLBase.NonlinearFunction(::CasADiCodegen.Function)) of a
 CasADi function `f(u, p)` names each parameter after its scalar symbol in `p`. The first
 solve starts from `problem.u0`. `options` go to `solve`.
@@ -1765,9 +1742,9 @@ last one, with the return code of the solve, or `ReturnCode.Failure` for an erro
 `SciMLBase.successful_retcode(last(path).second)` tells whether it reached the last value.
 For a path with turning points, use the extension for BifurcationKit.jl.
 
-Throws `ArgumentError` for empty or nonfinite `values`, a negative `halvings`, a place
-outside `problem.p` or with parameters that are not a vector, an unknown name, and a
-`parameter` of another type.
+Throws an `ArgumentError` if `values` is empty or not finite, if `halvings` is negative,
+if a place is outside `problem.p` or the parameters are not a vector, if a name is
+unknown, or if `parameter` has another type.
 
 # Examples
 ```julia
@@ -1775,10 +1752,15 @@ using CasADiCodegen
 using SimpleNonlinearSolve: SimpleNewtonRaphson
 import SciMLBase
 
-z, width = MX.sym("z"), MX.sym("width")
-residual = CasadiFunction("residual", [z, width], [z - 3 + CasADiCodegen.smooth_sign(z - 1, width)])
-problem = SciMLBase.NonlinearProblem(SciMLBase.NonlinearFunction(residual), [0.0], [1.0])
-path = CasADiCodegen.natural_continuation(problem, SimpleNewtonRaphson(), [0.1, 0.01, 1e-3]; parameter = :width)
+z = MX.sym("z")
+width = MX.sym("width")
+equation = z - 3 + CasADiCodegen.smooth_sign(z - 1, width)
+residual = CasadiFunction("residual", [z, width], [equation])
+f = SciMLBase.NonlinearFunction(residual)
+problem = SciMLBase.NonlinearProblem(f, [0.0], [1.0])
+widths = [0.1, 0.01, 1e-3]
+path = CasADiCodegen.natural_continuation(problem, SimpleNewtonRaphson(), widths;
+                                          parameter = :width)
 root = last(path).second.u                                  # near [2.0]
 ```
 """
@@ -1910,9 +1892,10 @@ a CasADi function. It holds generated code for the residual and for its Jacobian
 The first result of `f` is the residual, a column vector; each further result is an
 observed variable. A residual of another size than the first argument of `f` gives the
 function a `resid_prototype` of zeros of that size, for a
-`SciMLBase.NonlinearLeastSquaresProblem`. Set `jac = false` to leave the Jacobian out. The names, the keywords `sparse`, `inplace`, `specialize` and those of the
-code have the meaning that they have for `ODEFunction`, without the time; in place, the
-Jacobian also has the out-of-place method `jac(u, p)`. The other `options` go to
+`SciMLBase.NonlinearLeastSquaresProblem`. Set `jac = false` to leave the Jacobian out.
+The names, the keywords `sparse`, `inplace`, `specialize` and those of the code mean what
+they mean for `ODEFunction`, without the time; in place, the Jacobian also has the
+out-of-place method `jac(u, p)`. The other `options` go to
 `SciMLBase.NonlinearFunction`.
 
 # Examples
@@ -1950,9 +1933,9 @@ or `objective(x, p)` and, if the problem has them, `constraints` with the same a
 
 The result holds generated code for the objective, its gradient (`grad`) and its Hessian
 (`hess`). With constraints it also holds `cons`, their Jacobian `cons_j`, and, unless
-`lag_h`, `cons_h(H, x, p)`, where `H` has one matrix per constraint. `hess = false` leaves out the
-derivatives of the second order, for a solver that uses first derivatives only; their code
-can take long to build.
+`lag_h`, `cons_h(H, x, p)`, where `H` has one matrix per constraint. `hess = false` leaves
+out the second derivatives, for a solver that uses first derivatives only; their code can
+take long to build.
 
 Each of `grad`, `hess`, `cons`, `cons_j` and `cons_h` is in place, as `hess(H, x, p)`, and
 also has the out-of-place method `hess(x, p)`, which returns a new array. Optimization.jl
@@ -1960,7 +1943,7 @@ calls these functions and differentiates nothing, also for a solver that needs t
 second derivatives.
 
 The matrices are dense unless `sparse = true`. Then `hess`, `cons_j` and `cons_h` write the
-stored values of a `SparseMatrixCSC` with the sparsity pattern of CasADi, which the result
+stored values of a `SparseMatrixCSC` with CasADi's sparsity pattern, which the result
 holds as `hess_prototype`, `cons_jac_prototype` and `cons_hess_prototype`; `options` must
 not hold a prototype then. It needs SparseArrays.jl loaded.
 
@@ -1983,7 +1966,8 @@ x = SX.sym("x", 2)
 objective = CasADiCodegen.Function("cost", [x], [(x[1] - 1)^2 + x[2]^2])
 constraints = CasADiCodegen.Function("cons", [x], [x[1] + x[2]])
 f = SciMLBase.OptimizationFunction(objective, constraints; sparse = true)
-problem = SciMLBase.OptimizationProblem(f, [0.0, 0.0]; lcons = [1.0], ucons = [1.0])
+x0 = [0.0, 0.0]
+problem = SciMLBase.OptimizationProblem(f, x0; lcons = [1.0], ucons = [1.0])
 ```
 """
 function SciMLBase.OptimizationFunction(objective::CasADiCodegen.Function, constraints::Union{Nothing,CasADiCodegen.Function} = nothing;
@@ -2044,14 +2028,14 @@ end
     SciMLBase.ODEProblem(I::CasADiCodegen.Function, x0, p = Float64[]; z0 = Float64[], u = Float64[],
                          specialize = SciMLBase.FullSpecialize, options...)
 
-Make the SciML problem of the integrator `I` of CasADi (`cvodes`, `idas`, `rk` or
-`collocation`), with generated code for its right side and for the Jacobians of it.
+Make the SciML problem of the CasADi integrator `I` (`cvodes`, `idas`, `rk` or
+`collocation`), with generated code for its right side and its Jacobians.
 
 - The state has the differential states from `x0`, then the algebraic states from `z0`,
   then the quadratures, which start at zero. `z0` must satisfy the algebraic equations at
   the initial time: the default initialization of the SciML solvers checks it and stops.
 - The parameters are `p` and then the controls of the current interval. `u` has one block
-  of controls per output time of `I`, as for the integrators of CasADi: block `k` holds
+  of controls per output time of `I`, as for CasADi's integrators: block `k` holds
   from output time `k - 1`, or from the initial time, to output time `k`. With more than
   one block the problem has a callback that changes the controls at each output time.
 - The time span is from the initial time of `I` to its last output time. The output times
@@ -2068,13 +2052,15 @@ The other `options` go to the problem, and replace these ones.
 An event function gives a callback: when one of its values changes its sign from positive
 to negative, the state becomes that of the option `transition` of `I`. The vectors must
 have the sizes of `I`. A `callback` among the options runs after the one that changes the
-controls and after that of the events. The
-callback writes the controls into the parameters of the problem, so do not solve one
-problem with several intervals from two tasks at the same time. See [Replace the solvers of CasADi](@ref).
+controls and after that of the events. The callback writes the controls into the
+parameters of the problem, so do not solve one problem with several intervals from two
+tasks at the same time. See [Run CasADi solver objects with SciML solvers](@ref).
 
 # Examples
 ```julia
-problem = SciMLBase.ODEProblem(I, [1.0, 0.0, 0.0, 1.0], [1.0])      # I is a `cvodes` integrator
+x0 = [1.0, 0.0, 0.0, 1.0]
+p = [1.0]
+problem = SciMLBase.ODEProblem(I, x0, p)      # I is a `cvodes` integrator
 solution = SciMLBase.solve(problem, Vern9(); abstol = 1e-13, reltol = 1e-13)
 ```
 """
@@ -2111,8 +2097,8 @@ end
                          sparse = false, specialize = SciMLBase.FullSpecialize, chunk_size = nothing,
                          split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
-Make the SciML problem of the model `dae` of CasADi, with generated code for its right side
-and for the Jacobians of it, and with the start values of its variables.
+Make the SciML problem of the CasADi model `dae`, with generated code for its right side
+and its Jacobians, and with the start values of its variables.
 
 - The state has the differential states `x`, then the algebraic states `z` of `dae`. The
   initial state is their start values. The algebraic start values must satisfy the
@@ -2128,18 +2114,22 @@ and for the Jacobians of it, and with the start values of its variables.
 
 The dependent variables `w` and the constants `c` of `dae` are substituted into the
 equations; CasADi takes the value of a constant from `set(dae, name, value)`, not from its
-start value. A model with quadratures `q` or with `when` equations is not supported. The keywords from `jac` to `cache` go to
+start value. A model with quadratures `q` or with `when` equations is not supported. The
+keywords from `jac` to `cache` go to
 [`ODEFunction`](@ref SciMLBase.ODEFunction(::CasADiCodegen.Function)); the other `options`
 go to the problem.
 
 # Examples
 ```julia
 dae = casadi.DaeBuilder("decay")
-x, k = casadi.add(dae, "x", "local", "continuous"), casadi.add(dae, "k", "parameter", "tunable")
+x = casadi.add(dae, "x", "local", "continuous")
+k = casadi.add(dae, "k", "parameter", "tunable")
 casadi.eq(dae, casadi.der(dae, x), -k * x)
 casadi.set_start(dae, "x", 1.0)
 casadi.set_start(dae, "k", 0.5)
-solution = SciMLBase.solve(SciMLBase.ODEProblem(dae, (0.0, 2.0)), Vern9())
+tspan = (0.0, 2.0)
+problem = SciMLBase.ODEProblem(dae, tspan)
+solution = SciMLBase.solve(problem, Vern9())
 solution[:x]
 ```
 """
@@ -2166,7 +2156,7 @@ function SciMLBase.ODEProblem(dae::casadi.DaeBuilder, tspan::Union{Nothing,Tuple
     # CasADi replaces a constant by its value, which is NaN until `set(dae, name, value)` gives it.
     @requires all(isfinite, casadi.nonzeros(rhs(casadi.DM(u0), casadi.DM(p0), casadi.DM(float(span[1]))))) "$label: the right side is not finite at the start values; give each constant its value with set(dae, name, value)"
     scalar = length(u0) == length(differential) + length(algebraic) && length(p0) == length(constant) + length(inputs)
-    names = scalar ? (; sys = Names(SciMLBase.SymbolCache(Symbol.([differential; algebraic]), Symbol.([constant; inputs]), :t), Dict{Symbol,Any}(), Dict{Symbol,UnitRange{Int}}())) : (;)
+    names = scalar ? (; sys = Names(SII.SymbolCache(Symbol.([differential; algebraic]), Symbol.([constant; inputs]), :t), Dict{Symbol,Any}(), Dict{Symbol,UnitRange{Int}}())) : (;)
     mass = nz == 0 ? (;) : (; mass_matrix = LinearAlgebra.Diagonal([ones(nx); zeros(nz)]))
     f = SciMLBase.ODEFunction(rhs; jac, paramjac, sparse, specialize, chunk_size, split_above, optlevel, expand, cache, mass..., names...)
     SciMLBase.ODEProblem(f, u0, float.(span), p0; options...)
@@ -2179,7 +2169,7 @@ end
                          cache = false, options...)
 
 Make the SciML problem of the compiled model `sys`, with generated code for its right side
-and for the Jacobians of it.
+and its Jacobians.
 
 - `u0` gives the initial values of the states, [`unknowns(sys)`](@ref
   CasADiCodegen.Models.unknowns): a vector in their order, or pairs from a state to its
@@ -2200,10 +2190,15 @@ go to the problem.
 # Examples
 ```julia
 using CasADiCodegen, CasADiCodegen.Models
-t, x, k = SX.sym("t"), SX.sym("x"), SX.sym("k")
+t = SX.sym("t")
+x = SX.sym("x")
+k = SX.sym("k")
 D = Differential(t)
 sys = System([D(D(x)) ~ -k * x], t; parameters = [k])
-problem = SciMLBase.ODEProblem(sys, [x => 1.0, D(x) => 0.0], (0.0, 1.0), [k => 4.0])
+u0 = [x => 1.0, D(x) => 0.0]
+tspan = (0.0, 1.0)
+p = [k => 4.0]
+problem = SciMLBase.ODEProblem(sys, u0, tspan, p)
 ```
 """
 function SciMLBase.ODEProblem(sys::CasADiCodegen.Models.System, u0, tspan::Tuple{Real,Real}, p = Pair[];
@@ -2283,8 +2278,8 @@ end
 """
     SciMLBase.NonlinearProblem(R::CasADiCodegen.Function, z0, others...; options...)
 
-Make the SciML problem of the rootfinder `R` of CasADi (`newton`, `fast_newton` or
-`kinsol`), with generated code for the residual and for its Jacobian.
+Make the SciML problem of the CasADi rootfinder `R` (`newton`, `fast_newton` or
+`kinsol`), with generated code for the residual and its Jacobian.
 
 `z0` is the first guess of the unknown. `others` are the other arguments of `R`, in their
 order, as vectors of their nonzeros; the parameters of the problem are those vectors,
@@ -2292,7 +2287,9 @@ joined. The vectors must have the sizes of `R`. The `options` go to the problem.
 
 # Examples
 ```julia
-problem = SciMLBase.NonlinearProblem(R, [1.0], [1.0, 0.3])          # R(z0, p) is a `kinsol` rootfinder
+z0 = [1.0]
+p = [1.0, 0.3]
+problem = SciMLBase.NonlinearProblem(R, z0, p)    # R(z0, p) is a `kinsol` rootfinder
 solution = SciMLBase.solve(problem, SimpleNewtonRaphson())
 ```
 """
@@ -2311,21 +2308,22 @@ end
                                   hess = true, sparse = false, lag_h = sparse && hess, chunk_size = nothing,
                                   split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
-Make the SciML problem of the solver `S` that `nlpsol` or `conic` of CasADi made, with
+Make the SciML problem of the solver `S` that CasADi's `nlpsol` or `conic` made, with
 generated code for the objective, the constraints and their derivatives. The keywords from
-`hess` to `cache` have the meaning that they have for
+`hess` to `cache` mean what they mean for
 [`OptimizationFunction`](@ref SciMLBase.OptimizationFunction(::CasADiCodegen.Function, ::Union{Nothing,CasADiCodegen.Function})).
 
-For a solver of `conic`, the parameters `p` are the nonzeros of `h`, then `g`, then the
+For a `conic` solver, the parameters `p` are the nonzeros of `h`, then `g`, then the
 nonzeros of `a`, and the constraints `g` of the bounds are the rows of `a`.
 
-The bounds have the names and the default values of CasADi: no bound on the unknowns, and
-none on the constraints. The other `options` go to the problem. The unknowns must be a
+The bounds have CasADi's names and default values: no bound on the unknowns, and none on
+the constraints. The other `options` go to the problem. The unknowns must be a
 column vector, and the vectors must have the sizes of `S`.
 
 # Examples
 ```julia
-problem = SciMLBase.OptimizationProblem(S, [0.0, 0.0]; lbg = [1.0], ubg = [1.0], sparse = true)
+x0 = [0.0, 0.0]
+problem = SciMLBase.OptimizationProblem(S, x0; lbg = [1.0], ubg = [1.0], sparse = true)
 solution = SciMLBase.solve(problem, OptimizationIpopt.IpoptOptimizer())
 ```
 """
@@ -2356,7 +2354,7 @@ end
     SciMLBase.OptimizationProblem(opti::casadi.Opti; hess = true, sparse = false, lag_h = sparse && hess,
                                   chunk_size = nothing, split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
-Make the SciML problem of the optimization problem that the `Opti` object of CasADi holds,
+Make the SciML problem of the optimization problem that the CasADi `Opti` object holds,
 with generated code for the objective, the constraints and their derivatives.
 
 - The unknowns are the variables of `opti`, in the order of their declaration, as
@@ -2368,15 +2366,17 @@ with generated code for the objective, the constraints and their derivatives.
   `ub`. A bound that depends on a parameter has the value of this call; a later change
   of the parameters in the problem does not change it.
 
-The keywords from `hess` to `cache` have the meaning that they have for
+The keywords from `hess` to `cache` mean what they mean for
 [`OptimizationFunction`](@ref SciMLBase.OptimizationFunction(::CasADiCodegen.Function, ::Union{Nothing,CasADiCodegen.Function})).
-The other `options` go to the problem. `casadi.value(opti, expression, [casadi.x(opti) == DM(solution.u)])`
-evaluates an expression of `opti` at the solution.
+The other `options` go to the problem.
+`casadi.value(opti, expression, [casadi.x(opti) == DM(solution.u)])` evaluates an
+expression of `opti` at the solution.
 
 # Examples
 ```julia
 opti = Opti()
-x, a = variable(opti, 2), parameter(opti)
+x = variable(opti, 2)
+a = parameter(opti)
 minimize(opti, (x[1] - a)^2 + x[2]^2)
 subject_to(opti, x[1] + x[2] >= 1)
 casadi.set_value(opti, a, 0.25)
@@ -2425,10 +2425,11 @@ and `p_0`, `p_1`, ...
 
 # Examples
 ```julia
-original = SciMLBase.ODEProblem(brusselator!, u0, (0.0, 11.5), p)
+tspan = (0.0, 11.5)
+original = SciMLBase.ODEProblem(brusselator!, u0, tspan, p)
 rhs = CasADiCodegen.traced_function("brusselator", original)
 f = SciMLBase.ODEFunction(rhs; sparse = true)
-problem = SciMLBase.ODEProblem(f, vec(u0), (0.0, 11.5), p)
+problem = SciMLBase.ODEProblem(f, vec(u0), tspan, p)
 ```
 """
 function CasADiCodegen.traced_function(name::AbstractString, problem::Union{SciMLBase.ODEProblem,SciMLBase.NonlinearProblem};
@@ -2481,8 +2482,8 @@ values of those of `problem` as a vector, in their order (`vec(p)` for an array)
 none for `SciMLBase.NullParameters`; a kept callback that reads a field of a tuple of
 parameters must read the vector by place or by name instead. The states and the parameters
 have names, as described for `traced_function`, so that `solution[:x]` and
-`remake(problem; p = [:k => 2.0])` work. A static vector state gives functions out of
-place that return static arrays.
+`remake(problem; p = [:k => 2.0])` work. A static vector state gives out-of-place
+functions that return static arrays.
 
 The `options` go to [`ODEFunction`](@ref SciMLBase.ODEFunction(::CasADiCodegen.Function))
 or to [`NonlinearFunction`](@ref SciMLBase.NonlinearFunction(::CasADiCodegen.Function)),
@@ -2496,7 +2497,10 @@ using CasADiCodegen
 import SciMLBase
 
 decay!(du, u, p, t) = (du .= -p.k .* u)
-original = SciMLBase.ODEProblem(decay!, [1.0, 2.0], (0.0, 1.0), (k = 0.5,); saveat = 0.1)
+u0 = [1.0, 2.0]
+tspan = (0.0, 1.0)
+p = (k = 0.5,)
+original = SciMLBase.ODEProblem(decay!, u0, tspan, p; saveat = 0.1)
 problem = CasADiCodegen.traced_problem("decay", original)
 problem.p, problem.f.jac(problem.u0, problem.p, 0.0)
 ```
