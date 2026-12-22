@@ -17,9 +17,10 @@ return static arrays when `z` is a static vector. The Jacobian of one equation
 is then a vector of one element, as each column is. `make_solver` returns the
 Julia function `(z0, p1, p2, ...) -> root`.
 
-The root does not depend on the guess. Its derivative by a parameter `p` is the
-solution of `(df/dz) X = -df/dp` at the root, which CasADi differentiates again
-for the higher orders.
+The guess can select one of several roots, but the derivative of the root by the guess is
+zero. The derivative by a parameter `p` is the solution of `(df/dz) X = -df/dp` at the root,
+which needs a regular `df/dz` there and which CasADi differentiates again for the higher
+orders.
 """
 function root_function(name::AbstractString, f::casadi.Function, make_solver)
     @requires Base.isidentifier(name) "\"$name\" is not a valid function name"

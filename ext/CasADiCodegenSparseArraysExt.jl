@@ -27,7 +27,7 @@ using CasADiCodegen, SparseArrays
 x = SX.sym("x", 2)
 y = [x[1]^2; x[1] * x[2]]
 f = CasadiFunction("f", [x], [jacobian(y, x)])
-J = SparseMatrixCSC(CasADiCodegen.sparsity_out(f, 0))      # 2×2 with 3 stored entries
+J = SparseMatrixCSC(casadi.sparsity_out(f, 0))      # 2×2 with 3 stored entries
 _, g! = build_function(f; expression = Val{false})
 x0 = [2.0, 3.0]
 g!((J,), (x0,))                                     # J is now [4.0 0.0; 3.0 2.0]

@@ -22,6 +22,9 @@ on the input, or
 [`CasADiCodegen.callback`](@ref "Call a Julia function from the model")
 for a Julia function with branches.
 
+`norm` is the square root of the sum of squares, without the scaling of LinearAlgebra, so
+it overflows for elements above about `1e154` and loses digits below about `1e-154`.
+
 See [`CasADiCodegen.traced`](@ref traced) and [`CasADiCodegen.untraced`](@ref untraced).
 """
 struct Traced{S<:Symbolic} <: Real
