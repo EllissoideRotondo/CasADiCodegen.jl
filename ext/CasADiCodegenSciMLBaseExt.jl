@@ -890,6 +890,7 @@ struct Each{M,D} end
 Each{M}(::Val{D}) where {M,D} = Each{M,D}()
 number_type(p::AbstractArray) = eltype(p)
 number_type(p::Number) = typeof(p)
+number_type(p::Union{Tuple,NamedTuple}) = promote_type(Bool, map(number_type, values(p))...)
 number_type(p) = Bool
 new_result(::Val{D}, ::Type{T}) where {D,T} = zeros(T, D)
 new_result(prototype::AbstractArray{<:Number}, ::Type{T}) where {T} = fill!(similar(prototype, T), zero(T))
@@ -919,7 +920,7 @@ struct Scalar{N,G} <: CasADiCodegen.Codegen.GeneratedObjective
     g!::G
 end
 (s::Scalar{1})(x, p) = number(s.g!, float(eltype(x)), (x,))
-(s::Scalar{2})(x, p) = number(s.g!, float(promote_type(eltype(x), eltype(p))), (x, p))
+(s::Scalar{2})(x, p) = number(s.g!, float(promote_type(eltype(x), number_type(p))), (x, p))
 
 "One place in memory as a vector, so that the result of a generated function can stay on the stack."
 struct Slot{T} <: AbstractVector{T}

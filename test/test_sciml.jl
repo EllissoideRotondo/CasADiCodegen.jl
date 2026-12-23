@@ -1,5 +1,6 @@
 # CasADi functions as the functions of SciML problems, with their derivatives.
 include("ode_helpers.jl")
+import ForwardDiff
 import SciMLBase
 using OrdinaryDiffEqVerner: Vern9
 using SimpleNonlinearSolve: SimpleNewtonRaphson, SimpleGaussNewton
@@ -41,6 +42,19 @@ using StaticArrays: SVector, SMatrix
     @test h.jac === nothing
     @test_throws ArgumentError SciMLBase.ODEFunction(CasADiCodegen.Function("w", [x], [x[1]]))                 # not the size of the state
     @test_throws ArgumentError SciMLBase.ODEFunction(CasADiCodegen.Function("w", [x, k, SX.sym("t"), SX.sym("s")], [x]))           # too many arguments
+end
+
+@testset "Jacobians for parameters in a tuple" begin
+    x, p = SX.sym("x", 2), SX.sym("p", 2)
+    f = SciMLBase.ODEFunction(CasADiCodegen.Function("f", [x, p], [vcat(p[1] * x[1]^2, p[2] * x[2])]))
+    u = [1.0, 2.0]
+    third = big(1) / 3
+    for q in ((third, 2 * third), (third, 2.0), (a = third, b = 2.0))
+        J = f.jac(u, q, 0.0)
+        @test eltype(J) == BigFloat && J[1, 1] == 2 * third && J[2, 2] == q[2]
+    end
+    @test f.jac(u, (1, 2), 0.0) == [2.0 0.0; 0.0 2.0]
+    @test ForwardDiff.derivative(a -> f.jac(u, (a, 1.0), 0.0)[1, 1], 0.5) == 2.0
 end
 
 @testset "NonlinearFunction from a CasADi function" begin
