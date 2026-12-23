@@ -243,6 +243,22 @@ end
     @test_throws ArgumentError SciMLBase.OptimizationFunction(CasADiCodegen.Function("w", [x], [x]))                        # not a scalar
     @test_throws ArgumentError SciMLBase.OptimizationFunction(objective, CasADiCodegen.Function("w", [SX.sym("y", 2), p], [p]))  # another unknown
     # hess = false: no derivative of the second order, for a solver of the first order.
+    # No parameters for a model with an empty parameter argument, and no constraint rows.
+    none, z0 = SX.sym("none", 0), [0.4, -0.2, 1.1]
+    energy0 = CasADiCodegen.Function("cost", [x, none], [x[1]^2 * x[2] + x[3]])
+    for sparse in (false, true), rows in (0, 2)
+        limits = CasADiCodegen.Function("limits", [x, none], [rows == 0 ? SX(0, 1) : [x[1] * x[2]; x[3]^2]])
+        free = SciMLBase.OptimizationFunction(energy0, limits; sparse, lag_h = false)
+        for q in (SciMLBase.NullParameters(), Float64[])
+            @test free.f(z0, q) ≈ 0.4^2 * -0.2 + 1.1
+            @test free.cons_h(z0, q) == (rows == 0 ? [] : [[0 1 0; 1 0 0; 0 0 0], [0 0 0; 0 0 0; 0 0 2]])
+        end
+    end
+    lagrange = SciMLBase.OptimizationFunction(energy0, CasADiCodegen.Function("limits", [x, none], [x[1] * x[2]]); sparse = true)
+    stored = [zeros(length(lagrange.lag_hess_prototype.nzval)) for _ in 1:2]
+    lagrange.lag_h(stored[1], z0, 1.0, [2.0], SciMLBase.NullParameters())
+    lagrange.lag_h(stored[2], z0, 1.0, [2.0], Float64[])
+    @test stored[1] == stored[2] && any(!=(0), stored[1])
     firstorder = SciMLBase.OptimizationFunction(objective, constraints; hess = false)
     @test firstorder.hess === nothing && firstorder.cons_h === nothing
     firstorder.grad(G, xv, pv)

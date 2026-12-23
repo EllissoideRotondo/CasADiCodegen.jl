@@ -113,6 +113,11 @@ end
     @test only(value(prod(x))) ≈ prod(xv)
     # Broadcasting mixes CasADi matrices, Julia arrays of symbols and numbers, and gives a CasADi matrix.
     @test vec(value(x .+ v .* 2 .- [1.0, 2.0, 3.0])) ≈ xv .+ xv .* 2 .- [1.0, 2.0, 3.0]
+    # Operands that are all 1 x 1.
+    for T in (SX, MX)
+        s = T.sym("s", 1)
+        @test only(Matrix(CasadiFunction("one", [s], [sin.(s) .+ (s .* 2) .+ s .* s])(DM(0.5)))) ≈ sin(0.5) + 1.25
+    end
     # A column and a row broadcast to a matrix, which CasADi does not do on whole matrices.
     @test value(M .+ transpose(x)) ≈ Mv .+ transpose(xv) && value(x .* [1.0 2.0]) ≈ xv .* [1.0 2.0]
     # A function that is not elementwise on a whole matrix applies to each element.

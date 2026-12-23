@@ -434,6 +434,29 @@ const graph_step = @composed function graph_step_(kind = Data.SampledFrom(GRAPH_
     (kind, i, j)
 end
 
+@testset "dual numbers through a sparse solve where an element below the diagonal is zero" begin
+    # dx/dA[i,j] = -inv(A)[:,i] x[j], and the second derivatives by the formula applied twice.
+    # The generated code factors a banded matrix of this size by the sparse QR of CasADi.
+    n = 10
+    pattern = casadi.Sparsity.banded(n, 1)
+    A, b = MX.sym("A", pattern), MX.sym("b", n)
+    rows, starts = casadi.row(pattern) .+ 1, casadi.colind(pattern)
+    columns = [c for c in 1:n for _ in starts[c]+1:starts[c+1]]
+    rhs = collect(1.0:n)
+    for tr in (false, true), sign in (1, -1), below in (0.0, 0.3)
+        g = build_function(CasadiFunction("f", [A, b], [tr ? casadi.solve(A', b) : casadi.solve(A, b)]);
+                           expression = Val{false}, nonzeros = true)
+        run(v) = (out = [similar(v, n)]; g(out, (v, convert(Vector{eltype(v)}, rhs))); out[1])
+        at = [r == c ? 3.0 * sign : r < c ? 0.5 : below for (r, c) in zip(rows, columns)]
+        full(v) = (M = zeros(eltype(v), n, n); foreach((r, c, e) -> M[r, c] = e, rows, columns, v); tr ? permutedims(M) : M)
+        inverse, x = inv(full(at)), full(at) \ rhs
+        ends = [tr ? (c, r) : (r, c) for (r, c) in zip(rows, columns)]
+        @test ForwardDiff.jacobian(run, at) ≈ reduce(hcat, [-inverse[:, i] * x[j] for (i, j) in ends])
+        d(k, l) = inverse[1, ends[l][1]] * inverse[ends[l][2], ends[k][1]] * x[ends[k][2]]
+        @test ForwardDiff.hessian(v -> run(v)[1], at) ≈ [d(k, l) + d(l, k) for k in eachindex(at), l in eachindex(at)]
+    end
+end
+
 @testset "property: random matrix graphs equal CasADi" begin
     # A graph in which CasADi simplifies a step to a scalar.
     simplified = graph_function([(10, 2, 1), (2, 9, 29), (10, 1, 20)])

@@ -191,7 +191,7 @@ end
 "Return whether the operands `args` that are matrices and not 1 x 1 all have one shape; a vector is a column."
 function same_shape(args)
     shapes = [(size(a, 1), size(a, 2)) for a in args if (a isa CasadiMatrix || a isa AbstractArray) && length(a) != 1]
-    all(==(first(shapes, 1)...), shapes)
+    allequal(shapes)
 end
 
 # In-place broadcasting into a Julia array or a CasADi matrix.

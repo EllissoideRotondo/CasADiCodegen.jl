@@ -920,7 +920,7 @@ struct Scalar{N,G} <: CasADiCodegen.Codegen.GeneratedObjective
     g!::G
 end
 (s::Scalar{1})(x, p) = number(s.g!, float(eltype(x)), (x,))
-(s::Scalar{2})(x, p) = number(s.g!, float(promote_type(eltype(x), number_type(p))), (x, p))
+(s::Scalar{2})(x, p) = number(s.g!, float(promote_type(eltype(x), number_type(p))), (x, given(p)))
 
 "One place in memory as a vector, so that the result of a generated function can stay on the stack."
 struct Slot{T} <: AbstractVector{T}
@@ -948,7 +948,7 @@ struct Hessians{N,G}
     g!::G
 end
 (h::Hessians{1})(H, x, p) = (@inline h.g!(H, (x,)); nothing)
-(h::Hessians{2})(H, x, p) = (@inline h.g!(H, (x, p)); nothing)
+(h::Hessians{2})(H, x, p) = (@inline h.g!(H, (x, given(p))); nothing)
 
 """
     LagrangeHessian{N}(g)
@@ -962,7 +962,7 @@ struct LagrangeHessian{N,G} <: CasADiCodegen.Codegen.GeneratedLagrangeHessian
     g::G
 end
 (l::LagrangeHessian{1})(h, x, σ, μ, p) = (l.g((h,), (x, σ, μ)); nothing)
-(l::LagrangeHessian{2})(h, x, σ, μ, p) = (l.g((h,), (x, p, σ, μ)); nothing)
+(l::LagrangeHessian{2})(h, x, σ, μ, p) = (l.g((h,), (x, given(p), σ, μ)); nothing)
 
 """
     Opaque(f)
@@ -2152,7 +2152,7 @@ function SciMLBase.OptimizationFunction(objective::CasADiCodegen.Function, const
             # The dense form has m·n² entries: with `sparse` only the stored values are written.
             each = [first(CasADiCodegen.hessian(value[j], x)) for j in 1:size(value, 1)]
             cons_h = inplace_form("cons_h", arguments, sparse ? each : map(CasADiCodegen.densify, each); codegen...)
-            given = (; given..., cons_h = Allocating{2}(Hessians{n,typeof(cons_h)}(cons_h), sparse ? map(result, each) : Each{length(each)}(result(each[1]))),
+            given = (; given..., cons_h = Allocating{2}(Hessians{n,typeof(cons_h)}(cons_h), sparse ? map(result, each) : Each{length(each)}(result(H))),
                      (sparse ? (; cons_hess_prototype = [sparse_prototype("OptimizationFunction", Hj) for Hj in each]) : (;))...)
         end
     end
