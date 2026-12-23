@@ -30,6 +30,7 @@ is_stored(a) = false""",
     :checked => "checked(f, arguments...) = f(arguments...)",
     # A result that shares memory with an argument is refused: the code reads the arguments
     # in place while it writes the results, and zeroes a sparse result before it reads them.
+    # Two results that share memory are refused, because one would overwrite the other.
     # `Base.mightalias` does not look into every wrapper, such as `Diagonal`, thus `memories`
     # lists the arrays with the elements of a wrapper. The index vectors of a sparse matrix
     # are not among them, because two matrices of one pattern can share those.
@@ -64,7 +65,7 @@ function floating(a::AbstractArray{T}) where {T}
 end
 floating_type(::Type{T}) where {T} = promote_type(T, Float16) === T || !isconcretetype(promote_type(T, Float64)) ? T : promote_type(T, Float64)
 common_type(a) = isempty(a) ? eltype(a) : foldl((T, x) -> promote_type(T, floating_type(typeof(x))), a; init = Union{})""",
-    :alias_error => "@noinline alias_error(name::String) = throw(ArgumentError(string(name, \": a result array shares memory with an argument; pass separate arrays\")))",
+    :alias_error => "@noinline alias_error(name::String) = throw(ArgumentError(string(name, \": a result array shares memory with an argument or with another result; pass separate arrays\")))",
     # Generated code reads and writes elements 1, 2, ... without bounds checks.
     :offset => "offset(a) = a isa AbstractArray && Base.has_offset_axes(a)",
     :axes_error => "@noinline axes_error(name::String) = throw(ArgumentError(string(name, \": the indices of each array must start at 1\")))",

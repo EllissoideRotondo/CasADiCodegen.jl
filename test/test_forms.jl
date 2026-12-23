@@ -505,6 +505,38 @@ end
     @test_throws "shares memory" l!((A,), (A,))
 end
 
+@testset "results that share memory with each other are refused" begin
+    x = SX.sym("x", 2)
+    f = CasadiFunction("f", [x], [x, 2 * x])
+    for g! in (build_function(f; expression = Val{false})[2], build_function(f; nonzeros = true, expression = Val{false}))
+        a, r = [1.0, 2.0], zeros(4)
+        @test_throws "shares memory" g!((view(r, 1:2), view(r, 1:2)), (a,))
+        @test_throws "shares memory" g!((view(r, 1:2), view(r, 2:3)), (a,))
+        # Separate parts of one array.
+        g!((view(r, 1:2), reshape(view(r, 3:4), 2, 1)), (a,))
+        @test r == [1.0, 2.0, 2.0, 4.0]
+    end
+end
+
+# A sparse matrix among the arrays sends the call to the function on nonzeros.
+@testset "a sparse matrix for a result or an argument without nonzeros" begin
+    A, empty = SX.sym("A", casadi.Sparsity.diag(2)), SX.sym("E", casadi.Sparsity(2, 2))
+    f = CasadiFunction("f", [A, empty], [SX(2, 2), 2 * A])
+    owner = Module()
+    Base.include_string(owner, sprint(io -> generate_julia(f, io; module_name = :Gen)))
+    written! = Base.invokelatest(getfield, Base.invokelatest(getfield, owner, :Gen), :f!)
+    full, diagonal, none = sparse([1.0 2.0; 3.0 4.0]), sparse([1.0 0.0; 0.0 2.0]), spzeros(2, 2)
+    for g! in (build_function(f; expression = Val{false})[2], written!)
+        call(res, arg) = Base.invokelatest(g!, res, arg)
+        @test_throws "the pattern of a sparse matrix" call((copy(full), zeros(2, 2)), (diagonal, none))
+        @test_throws "the pattern of a sparse matrix" call((zeros(2, 2), zeros(2, 2)), (diagonal, full))
+        for zero_result in (spzeros(2, 2), ones(2, 2))
+            result = call((zero_result, zeros(2, 2)), (diagonal, none))
+            @test result[1] == zeros(2, 2) && result[2] == [2.0 0.0; 0.0 4.0]
+        end
+    end
+end
+
 @testset "integer arguments are floating-point numbers" begin
     for T in (SX, MX), options in ((;), (; chunk_size = 2), (; expand = false))
         x = T.sym("x", 2)

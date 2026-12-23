@@ -43,16 +43,22 @@ count_checks(alg, ref) = Any[
 """
     aliasing_check(alg, ref) -> Vector{Expr}
 
-The statement that refuses a result array that shares memory with an argument array: the
-code reads the arguments in place while it writes the results, and zeroes a sparse result
-first. Each pair is a term of its own, so that a tuple of arrays of several types needs
+The statement that refuses a result array that shares memory with an argument array, or
+with another result array: the code reads the arguments in place while it writes the
+results, and zeroes a sparse result first. The number of pairs of results is quadratic in
+the number of results, so above `RESULT_PAIRS_LIMIT` results these pairs are not compared. Each pair is a term of its own, so that a tuple of arrays of several types needs
 no dynamic call.
 """
 function aliasing_check(alg, ref)
     terms = [:($(ref(:Helpers, :aliased))(res[$j], arg[$i])) for j in eachindex(alg.sparsity_out) for i in eachindex(alg.sparsity_in)]
+    n = length(alg.sparsity_out)
+    n <= RESULT_PAIRS_LIMIT && append!(terms, (:($(ref(:Helpers, :aliased))(res[$j], res[$k])) for j in 1:n for k in j+1:n))
     isempty(terms) && return Any[]
     Any[:($(foldl((a, b) -> :($a || $b), terms)) && $(ref(:Helpers, :alias_error))($(alg.name)))]
 end
+
+"Largest number of results whose pairs `aliasing_check` compares; 16 results have 120 pairs."
+const RESULT_PAIRS_LIMIT = 16
 
 "The statement that makes each integer argument a floating-point one; the other arguments stay themselves."
 float_arguments(alg, ref) = isempty(alg.nnz_in) ? Any[] :
@@ -83,7 +89,7 @@ of the function. `check(kind, k)` is the expression for the `Helpers.PatternChec
 input or output `k`, which holds the indices of its nonzeros.
 """
 function nonzero_call(alg, core, check, ref)
-    part(array, kind, k, sp) = is_dense(sp) ? :($array[$k]) : casadi.nnz(sp) == 0 ? :(()) :
+    part(array, kind, k, sp) = is_dense(sp) ? :($array[$k]) :
                                :($(ref(:Helpers, :stored))($array[$k], $(check(kind, k))))
     arguments = [part(:arg, :in, i, sp) for (i, sp) in enumerate(alg.sparsity_in)]
     results = [part(:res, :out, j, sp) for (j, sp) in enumerate(alg.sparsity_out)]
@@ -183,7 +189,7 @@ end
 "Inputs and outputs that need a table of indices: `(kind, k) => indices`."
 index_tables(alg) = [(kind, k) => nonzero_indices(sp)
                      for (kind, patterns) in ((:in, alg.sparsity_in), (:out, alg.sparsity_out))
-                     for (k, sp) in enumerate(patterns) if !is_dense(sp) && casadi.nnz(sp) > 0]
+                     for (k, sp) in enumerate(patterns) if !is_dense(sp)]
 
 core_name(name::Symbol) = Symbol(outofplace_name(name), :_nonzeros!)
 
@@ -278,7 +284,7 @@ function form_definitions(alg, name::Symbol, chunk_size::ChunkSize, ref, force_S
     tables = inplace ? index_tables(alg) : static ? [t for t in index_tables(alg) if t[1][1] === :in] : []
     table(kind, k) = Symbol(base, :_index_, kind, k)
     check(kind, k) = Symbol(base, :_check_, kind, k)
-    definitions = Expr[Expr(:const, :($(table(kind, k)) = $(Expr(:vect, indices...))))
+    definitions = Expr[Expr(:const, :($(table(kind, k)) = $(Expr(:ref, :Int, indices...))))
                        for ((kind, k), indices) in tables]
     inplace && append!(definitions, (Expr(:const, :($(check(kind, k)) = $(ref(:Helpers, :PatternCheck))($(table(kind, k)))))
                           for ((kind, k), _) in tables))
