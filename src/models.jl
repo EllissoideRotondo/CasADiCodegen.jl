@@ -8,6 +8,7 @@ list of equations into the semi-explicit form that CasADi's integrators take. Lo
 """
 module Models
 
+using LinearAlgebra: rank
 using ..CasADiCodegen: CasADiCodegen, SX, casadi, jacobian
 using ..Codegen: @requires, @ensures, reduce_index
 
@@ -152,9 +153,10 @@ variable counts once with all its derivatives.
     2. A variable `x` whose derivatives appear up to the order `n` becomes the `n`
        differential states `x`, `dx`, ..., the derivative symbols of `D = Differential(t)`.
     3. When the equations that contain the derivatives of the highest order are as many as
-       these and linear in them, with a nonsingular coefficient, they are solved for the
+       these and linear in them, they are solved for the
        derivatives, which become observed variables. Otherwise each such derivative becomes
-       an algebraic state, as in `exp(D(x)) ~ x`.
+       an algebraic state, as in `exp(D(x)) ~ x`. An equation is not linear in a symbol
+       on which a switch depends, as in `y + sign(y) ~ x`.
     4. When the model has algebraic states,
       [`reduce_index`](@ref CasADiCodegen.reduce_index)
        reduces it to index 1, with the pole `baumgarte_pole`. The constraints that the
@@ -167,7 +169,8 @@ variables, `Dict(sys)` the model for `casadi.integrator`, and
 
 Throw an `ArgumentError` when the number of scalar equations differs from that of the
 variables, when the elimination leaves an equation without variables, when two symbols of
-the model have the same name, and when `reduce_index` refuses the model.
+the model have the same name, when the coefficient of the highest derivatives is a singular
+matrix of numbers, and when `reduce_index` refuses the model.
 
 # Examples
 ```julia
@@ -258,8 +261,9 @@ function System(equations::AbstractVector, t::SX; parameters::AbstractVector = S
     Ed = column(r[differential])
     A = jacobian(Ed, W)
     explicit = length(differential) == length(tops) && !isempty(tops) &&
-        !casadi.depends_on(A, W) && casadi.sprank(casadi.sparsity(A)) == length(tops)
+        !casadi.depends_on(A, W) && casadi.sprank(casadi.sparsity(A)) == length(tops) && !switches_on(Ed, W)
     if explicit
+        @requires !casadi.is_constant(A) || rank(Matrix(casadi.DM(A))) == length(tops) "System: the equations do not determine the derivatives $(join(casadi.name.(tops), ", ")): their coefficient matrix is singular"
         b = casadi.substitute(Ed, W, SX.zeros(length(tops)))
         solved = elements(casadi.solve(A, -b))
         ode = elements(casadi.substitute(column(ode), W, column(solved)))
@@ -274,7 +278,7 @@ function System(equations::AbstractVector, t::SX; parameters::AbstractVector = S
     if !isempty(z)
         dae = Dict("x" => column(x), "z" => column(z), "t" => time, "ode" => column(ode), "alg" => column(alg))
         isempty(p) || (dae["p"] = column(p))
-        reduced = reduce_index(dae; baumgarte_pole)
+        reduced = reduce_index(derivative_symbol, dae; baumgarte_pole)
         x, z = elements(reduced.dae["x"]), elements(reduced.dae["z"])
         ode, alg = elements(reduced.dae["ode"]), elements(reduced.dae["alg"])
         invariants, index = reduced.invariants, max(reduced.index, 1)
@@ -380,12 +384,44 @@ function solvable(residual::SX, present::Vector{SX}, candidates::SymbolMap{Bool}
         haskey(candidates, y) || continue
         a = jacobian(residual, y)
         if casadi.is_constant(a)
-            Float64(casadi.DM(a)) != 0 && return (:number, y, a)
-        elseif fallback[1] === :none && all(s -> haskey(isparameter, s), symbols(a))
+            Float64(casadi.DM(a)) != 0 && !switches_on(residual, y) && return (:number, y, a)
+        elseif fallback[1] === :none && all(s -> haskey(isparameter, s), symbols(a)) && !switches_on(residual, y)
             fallback = (:parameters, y, a)
         end
     end
     fallback
+end
+
+"The operations with a result that is constant between the jumps, so that a derivative of zero hides their operands."
+const STEPS = (casadi.OP_LT, casadi.OP_LE, casadi.OP_EQ, casadi.OP_NE, casadi.OP_NOT, casadi.OP_AND, casadi.OP_OR,
+               casadi.OP_SIGN, casadi.OP_FLOOR, casadi.OP_CEIL, casadi.OP_FMOD, casadi.OP_REMAINDER, casadi.OP_COPYSIGN)
+
+"""
+    switches_on(e, v) -> Bool
+
+Whether a symbol of `v` reaches an operation of `STEPS` in the expression `e`, or the
+condition of a selection. The Jacobian of `e` by `v` does not show such a symbol, so `e`
+is linear in `v` only when its Jacobian does not contain `v` and this is `false`.
+"""
+function switches_on(e::SX, v::SX)
+    others = SX[s for s in symbols(e) if !casadi.depends_on(v, s)]
+    f = CasADiCodegen.Function("scan", [v, column(others)], [e])
+    depends = falses(casadi.sz_w(f))
+    for k in 0:casadi.n_instructions(f)-1
+        op = casadi.instruction_id(f, k)
+        op == casadi.OP_OUTPUT && continue
+        operands, result = casadi.instruction_input(f, k), only(casadi.instruction_output(f, k))
+        if op == casadi.OP_INPUT
+            depends[result+1] = operands[1] == 0
+        elseif op == casadi.OP_CONST
+            depends[result+1] = false
+        else
+            reached = any(i -> depends[i+1], operands)
+            reached && (op in STEPS || (op == casadi.OP_IF_ELSE_ZERO && depends[operands[1]+1])) && return true
+            depends[result+1] = reached
+        end
+    end
+    false
 end
 
 function check_constant(residual::SX, number::Int)

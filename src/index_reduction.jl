@@ -86,7 +86,11 @@ julia> reduced.invariants
 SX([((sq(q_0)+sq(q_1))-1), (((2.*q_0)*v_0)+((2.*q_1)*v_1))])
 ```
 """
-function reduce_index(dae::AbstractDict{<:AbstractString}; baumgarte_pole::Real = 0.0)
+reduce_index(dae::AbstractDict{<:AbstractString}; baumgarte_pole::Real = 0.0) =
+    reduce_index(s -> typeof(s).sym("d" * casadi.name(s)), dae; baumgarte_pole)
+
+"`reduce_index(dae)` with `derivative(s)` as the symbol of the time derivative of the scalar algebraic state `s`."
+function reduce_index(derivative, dae::AbstractDict{<:AbstractString}; baumgarte_pole::Real = 0.0)
     known = ("x", "z", "p", "t", "ode", "alg")
     @requires all(in(known), keys(dae)) "reduce_index: the keys of the DAE must be among $(join(known, ", ")); found $(join(sort!(collect(keys(dae))), ", "))"
     @requires haskey(dae, "x") && haskey(dae, "ode") "reduce_index: the DAE must have the states \"x\" and their derivative \"ode\""
@@ -110,7 +114,7 @@ function reduce_index(dae::AbstractDict{<:AbstractString}; baumgarte_pole::Real 
     graph = pantelides(fx, fz, gx, gz)
     differentiations = graph.eq_order[highest(graph.eq_der, 1:nz)]
     all(iszero, differentiations) && return (; dae = Dict{String,X}(dae), invariants = X(0, 1), differentiations, index = 1)
-    reduced = reduced_dae(dae, graph, X, Float64(baumgarte_pole))
+    reduced = reduced_dae(derivative, dae, graph, X, Float64(baumgarte_pole))
     (; reduced..., differentiations, index = 1 + maximum(differentiations))
 end
 
@@ -294,12 +298,13 @@ end
 scalar_symbols(v::casadi.SX) = (casadi.vertsplit(v), false)
 
 """
-    reduced_dae(dae, graph, X, pole) -> NamedTuple
+    reduced_dae(derivative, dae, graph, X, pole) -> NamedTuple
 
 Return `(; dae, invariants)` of the reduced DAE of `dae` with the structure `graph` of
 [`pantelides`](@ref), in the symbol type `X`, with the Baumgarte pole `pole`.
+`derivative(s)` gives the symbol of the time derivative of the algebraic state `s`.
 """
-function reduced_dae(dae, graph, X, pole)
+function reduced_dae(derivative, dae, graph, X, pole)
     (; var_base, var_der, eq_base, eq_order, eq_der) = graph
     x, f, z, g = dae["x"], dae["ode"], dae["z"], dae["alg"]
     nz = size(z, 1)
@@ -309,7 +314,7 @@ function reduced_dae(dae, graph, X, pole)
     syms = Vector{X}(undef, length(var_base))
     syms[1:nz] = zs
     for j in eachindex(var_der)
-        var_der[j] != 0 && (syms[var_der[j]] = X.sym("d" * casadi.name(syms[j])))
+        var_der[j] != 0 && (syms[var_der[j]] = derivative(syms[j]))
     end
     exprs = Vector{X}(undef, length(eq_base))
     exprs[1:nz] = casadi.vertsplit(g)

@@ -11,7 +11,7 @@ const SU = Symbolics.SymbolicUtils
 const OPERATIONS = Set{Any}([
     +, -, *, /, ^, sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, asinh, acosh, atanh,
     exp, log, log2, log10, sqrt, abs, sign, floor, ceil, expm1, log1p, exp2, inv,
-    min, max, hypot, ifelse, <, >, <=, >=, ==, !=, &, |, !,
+    min, max, hypot, ifelse, identity, <, >, <=, >=, ==, !=, &, |, !,
 ])
 
 "A CasADi scalar for a translated value, which can be a plain number."
@@ -89,7 +89,9 @@ function symbols(inputs)
         scalars, shape = elements(input)
         syms = [SX.sym(string(s)) for s in scalars]
         for (s, sym) in zip(scalars, syms)
-            known[Symbolics.unwrap(s)] = sym
+            key = Symbolics.unwrap(s)
+            @requires !haskey(known, key) "casadi_function: the symbol $s is an input twice"
+            known[key] = sym
         end
         assemble(syms, shape)
     end

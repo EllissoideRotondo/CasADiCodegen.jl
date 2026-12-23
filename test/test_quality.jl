@@ -15,7 +15,9 @@ end
     # The modules that set the optimization level of generated code are made with `@eval`.
     generated = CasADiCodegen.Codegen.OPTLEVEL_CONTEXTS
     @test ExplicitImports.check_no_implicit_imports(CasADiCodegen; allow_unanalyzable = generated) === nothing
-    @test ExplicitImports.check_no_stale_explicit_imports(CasADiCodegen; allow_unanalyzable = generated) === nothing
+    # The extension for SparseArrays.jl uses these names in code that it reads from a string.
+    @test ExplicitImports.check_no_stale_explicit_imports(CasADiCodegen; allow_unanalyzable = generated,
+        ignore = (:stored, :is_stored, :PatternCheck)) === nothing
     @test ExplicitImports.check_all_explicit_imports_via_owners(CasADiCodegen) === nothing
     @test ExplicitImports.check_all_qualified_accesses_via_owners(CasADiCodegen) === nothing
     @test ExplicitImports.check_no_self_qualified_accesses(CasADiCodegen) === nothing

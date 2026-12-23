@@ -92,6 +92,32 @@ end
     @test isequal(only(build_function(t; expression = Val{false})[1]([-0.5])), -0.0)
 end
 
+@testset "reciprocals of traced values and their derivatives" begin
+    fs = (inv, x -> x^-1, x -> x^-2, sec, csc, cot, sech, csch, coth, x -> only(inv([x;;])), x -> only([x;;] \ [2.0]))
+    @testset "$S" for S in (SX, MX)
+        x = S.sym("x", 1)
+        y = untraced([f(only(traced(x))) for f in fs])
+        g, _ = build_function(CasadiFunction("f", [x], [y, jacobian(y, x)]); expression = Val{false})
+        value, slope = g([0.7])
+        @test value ≈ [f(0.7) for f in fs] rtol = 1e-13
+        @test slope ≈ [ForwardDiff.derivative(f, 0.7) for f in fs] rtol = 1e-12
+    end
+end
+
+@testset "scalar functions with plain numbers, and the tests of a floating-point value" begin
+    fs = (deg2rad, rad2deg, exp2, exp10, mod2pi, x -> copysign(2.0, x), x -> copysign(2, x), x -> copysign(x, -1.0), x -> flipsign(x, -1.0),
+          x -> flipsign(3.0, x), x -> hypot(x, 2.0), x -> hypot(2, x), x -> hypot(x, 2.0, x), x -> ifelse(signbit(x), 1.0, 2.0),
+          x -> ifelse(isnan(x), 1.0, 2.0), x -> ifelse(isinf(x), 1.0, 2.0), x -> ifelse(isfinite(x), 1.0, 2.0))
+    x = SX.sym("x", 1)
+    g, _ = build_function(CasadiFunction("f", [x], [untraced([f(only(traced(x))) for f in fs])]); expression = Val{false})
+    @testset "x = $v" for v in (0.7, -8.5, -0.0)
+        @test g([v]) ≈ [Float64(f(v)) for f in fs] rtol = 1e-14
+    end
+    @testset "x = $v" for v in (NaN, Inf, -Inf)
+        @test g([v])[end-2:end] == [f(v) for f in fs[end-2:end]]
+    end
+end
+
 @testset "determinant, inverse and solve of a traced matrix" begin
     # LinearAlgebra factorizes with pivoting, which compares values; CasADi forms them from the graph.
     z = SX.sym("z", 4)
@@ -145,6 +171,10 @@ end
 # Generic code writes a piecewise function as conditions times values; in Julia a `Bool`
 # is a strong zero, so `false * Inf` is zero where CasADi gives `0 * Inf == NaN`.
 @testset "a condition times a value is the value or zero" begin
+    squared(x) = (x > 0)^2 * (1 / x) + min(x > 0, x < 2) * (1 / x) + max(x > 0, x > 1) * (1 / x)
+    x = SX.sym("x", 1)
+    g, _ = build_function(CasadiFunction("f", [x], [untraced(squared(only(traced(x))))]); expression = Val{false})
+    @test [only(g([v])) for v in (0.0, 0.5, 4.0)] == squared.([0.0, 0.5, 4.0])
     piecewise(x) = (0 <= x) * (x <= 300) * 30 * x + (300 < x) * (x <= 400) * 31 * x + (x < 0) * Inf + Inf * (x > 400)
     @testset "$S" for S in (SX, MX)
         x = S.sym("x", 1)

@@ -107,6 +107,36 @@ end
     @test solution[:x][end] ≈ 3.0 rtol = 1e-10
 end
 
+# `sign`, comparisons and the like have the derivative zero, so a Jacobian alone calls them linear.
+@testset "an unknown inside a switch is not solved as linear" begin
+    t, x, y, k = SX.sym("t"), SX.sym("x"), SX.sym("y"), SX.sym("k")
+    D = Differential(t)
+    # x' + sign(x') / 2 = -x is x' = -x - sign(x') / 2, with x' < 0 while x > 1/2.
+    sys = System([D(x) + 0.5 * sign(D(x)) ~ -x], t)
+    @test names_of(algebraic(sys)) == ["dx"]
+    solution = solve(SciMLBase.ODEProblem(sys, [x => 2.0, D(x) => -1.5], (0.0, 1.0)))
+    @test solution[:x][end] ≈ 0.5 + 1.5 * exp(-1) rtol = 1e-7
+    # y + sign(y) = 3x is y = 3x - 1 while x > 1/3.
+    sys = System([D(x) ~ -y, y + sign(y) ~ 3x], t)
+    @test names_of(algebraic(sys)) == ["y"]
+    solution = solve(SciMLBase.ODEProblem(sys, [x => 1.0, y => 2.0], (0.0, 0.3)))
+    @test solution[:x][end] ≈ 1 / 3 + 2 / 3 * exp(-0.9) rtol = 1e-7
+    @testset "$name" for (name, term) in ("floor" => floor(y), "comparison" => casadi.if_else(y > 1, 2, 0),
+                                          "copysign" => casadi.copysign(SX(1), y), "equality" => casadi.eq(y, x))
+        @test names_of(algebraic(System([D(x) ~ -y, y + term ~ 3x], t))) == ["y"]
+    end
+    # A switch of the other symbols does not prevent the elimination.
+    @test isempty(algebraic(System([D(x) ~ -y, y ~ sign(x) + casadi.if_else(k > 0, 1, 2)], t; parameters = [k])))
+end
+
+@testset "a derivative state of the index reduction is the symbol that Differential gives" begin
+    t, x, v, w, z = (SX.sym(n) for n in ("t", "x", "v", "w", "z"))
+    D = Differential(t)
+    # The constraint on v holds z, so the rate w of v needs the rate of z.
+    sys = System([D(x) ~ z, x ~ sin(t), D(v) ~ w, v ~ z^3 + z], t)
+    @test any(s -> casadi.is_equal(s, D(z)), unknowns(sys))
+end
+
 @testset "models that System refuses" begin
     t, x, y, k = SX.sym("t"), SX.sym("x"), SX.sym("y"), SX.sym("k")
     D = Differential(t)
@@ -127,4 +157,11 @@ end
     e = refusal(() -> SciMLBase.ODEProblem(sys, Pair[], (0.0, 1.0), [k => 1.0]))
     @test e isa ArgumentError && occursin("x", e.msg)
     @test refusal(() -> Differential(MX.sym("t"))) isa MethodError
+    # The coefficient of the derivatives is singular in value, though not in structure.
+    z = SX.sym("z")
+    e = refusal(() -> System([D(x) + D(z) ~ -x, D(x) + D(z) ~ -z], t))
+    @test e isa ArgumentError && occursin("singular", e.msg)
+    # Two initial values for one state.
+    e = refusal(() -> SciMLBase.ODEProblem(sys, [x => 1.0, x => 2.0], (0.0, 1.0), [k => 1.0]))
+    @test e isa ArgumentError && occursin("x", e.msg)
 end

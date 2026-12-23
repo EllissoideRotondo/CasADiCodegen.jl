@@ -5,12 +5,13 @@ A real number that records the operations on it as a CasADi expression of type `
 is `SX` or `MX`, so that generic Julia code traces into a CasADi graph.
 
 Arithmetic, the elementary functions, `min`, `max`, `clamp`, `ifelse`, `floor`, `ceil`,
-`trunc`, `rem`, `mod`, `copysign`, `cbrt`, `norm` and `SpecialFunctions.erf`, `erfc` and
+`trunc`, `rem`, `mod`, `copysign`, `cbrt`, the 2-norm `norm(v)` and `SpecialFunctions.erf`, `erfc` and
 `erfinv` give `Traced` values; a plain number promotes to `Traced`, a `BigFloat` as a
 `Float64`. CasADi has no complementary error function, so `erfc(x)` is `1 - erf(x)`: its
 relative error is near `1e-12` at `x = 3` and `1e-5` at `x = 5`, and from about `x = 6`,
 where `erfc` is near `2e-17`, the value is zero. Its derivative keeps full accuracy.
-`det`, `inv` and `A \\ b` of a square matrix of `Traced` values are formed by CasADi,
+`det(A)`, `inv(A)` and `A \\ b` with a vector `b`, for a square `Matrix` `A` of `Traced`
+values, and `A \\ b` for a structured or sparse `A`, are formed by CasADi,
 since LinearAlgebra's factorizations choose pivots by comparing values. A comparison
 gives a traced condition, not a `Bool`, so an `if`, `&&` or `? :` on traced values throws
 a `TypeError` instead of following one branch. A condition times a value gives the value
@@ -50,8 +51,13 @@ Base.one(x::Traced) = one(typeof(x))
 Base.float(x::Traced) = x
 Base.show(io::IO, x::Traced) = print(io, "Traced(", x.value, ")")
 
-for f in (:+, :-, :/, :^, :atan, :hypot, :min, :max, :&, :|)
+for f in (:+, :-, :/, :^, :atan, :hypot, :&, :|)
     @eval Base.$f(a::Traced{S}, b::Traced{S}) where {S<:Symbolic} = Traced{S}($f(a.value, b.value))
+end
+# The smaller of two conditions is their conjunction, and the larger their disjunction, which stay conditions.
+for (f, logical) in ((:min, :&), (:max, :|))
+    @eval Base.$f(a::Traced{S}, b::Traced{S}) where {S<:Symbolic} =
+        is_condition(a.value) && is_condition(b.value) ? $logical(a, b) : Traced{S}($f(a.value, b.value))
 end
 
 const CONDITION_OPS = (casadi.OP_LT, casadi.OP_LE, casadi.OP_EQ, casadi.OP_NE, casadi.OP_NOT, casadi.OP_AND, casadi.OP_OR)
@@ -74,13 +80,28 @@ end
 for (f, c) in ((:<, :lt), (:<=, :le), (:(==), :eq))
     @eval Base.$f(a::Traced{S}, b::Traced{S}) where {S<:Symbolic} = Traced{S}(casadi.$c(a.value, b.value))
 end
-Base.:^(a::Traced{S}, n::Integer) where {S<:Symbolic} = Traced{S}(a.value^n)
+function Base.:^(a::Traced{S}, n::Integer) where {S<:Symbolic}
+    n < 0 && return inv(a)^(-n)
+    is_condition(a.value) && return n == 0 ? one(a) : a
+    Traced{S}(a.value^n)
+end
+# The derivative of the scalar MX `inv` of CasADi 3.8.2 is zero; that of a quotient is right.
+Base.inv(a::Traced) = one(a) / a
 
-for f in (:-, :sqrt, :exp, :log, :log2, :log10, :log1p, :expm1, :abs, :abs2, :inv, :!,
+for f in (:-, :sqrt, :exp, :log, :log2, :log10, :log1p, :expm1, :abs, :abs2, :!,
           :sin, :cos, :tan, :asin, :acos, :atan, :sinh, :cosh, :tanh, :asinh, :acosh, :atanh)
     @eval Base.$f(a::Traced{S}) where {S<:Symbolic} = Traced{S}($f(a.value))
 end
 Base.sincos(a::Traced) = (sin(a), cos(a))
+Base.exp2(a::Traced) = oftype(a, 2.0)^a
+Base.exp10(a::Traced) = oftype(a, 10.0)^a
+Base.deg2rad(a::Traced) = a * (pi / 180)
+Base.rad2deg(a::Traced) = a * (180 / pi)
+Base.mod2pi(a::Traced) = mod(a, 2pi)
+# The generic methods of these tests answer `false` for every `Real` that is no `AbstractFloat`.
+Base.isnan(a::Traced) = !(a <= Inf)
+Base.isinf(a::Traced) = abs(a) == Inf
+Base.isfinite(a::Traced) = abs(a) < Inf
 Base.clamp(x::Traced{S}, lo::Real, hi::Real) where {S<:Symbolic} =
     Traced{S}(julia_clamp(x.value, convert(Traced{S}, lo).value, convert(Traced{S}, hi).value))
 # A condition joins a plain `Bool`, as `(x > 0) & true` in generic code.
@@ -88,6 +109,9 @@ for f in (:&, :|)
     @eval Base.$f(a::Traced{S}, b::Real) where {S<:Symbolic} = $f(a, convert(Traced{S}, b))
     @eval Base.$f(a::Real, b::Traced{S}) where {S<:Symbolic} = $f(convert(Traced{S}, a), b)
     @eval Base.$f(a::Traced, b::Traced) = throw(ArgumentError("a condition joins an SX trace and an MX trace: trace with one of SX and MX"))
+end
+for f in (:copysign, :flipsign, :hypot)
+    @eval Base.$f(a::Traced, b::Traced) = throw(ArgumentError(string($(string(f)), " joins an SX trace and an MX trace: trace with one of SX and MX")))
 end
 
 # `floor`, `ceil` and `trunc` of a real number call `round` with a rounding mode.
@@ -138,6 +162,19 @@ which decides for `lo > hi`, and a NaN passes.
 julia_clamp(x::S, lo::S, hi::S) where {S<:Symbolic} =
     signed_select(casadi.gt(x, hi), hi, signed_select(casadi.lt(x, lo), lo, x))
 Base.copysign(a::Traced{S}, b::Traced{S}) where {S<:Symbolic} = Traced{S}(casadi.copysign(a.value, b.value))
+Base.signbit(a::Traced) = copysign(one(a), a) < 0
+Base.copysign(a::Traced, b::Real) = copysign(promote(a, b)...)
+for T in (:Real, :Float64, :Float32, :Float16, :Signed, :Rational)
+    @eval Base.copysign(a::$T, b::Traced) = copysign(promote(a, b)...)
+end
+Base.flipsign(a::Traced{S}, b::Traced{S}) where {S<:Symbolic} = ifelse(signbit(b), -a, a)
+Base.flipsign(a::Traced, b::Real) = flipsign(promote(a, b)...)
+for T in (:Real, :Float64, :Float32, :Float16, :Signed)
+    @eval Base.flipsign(a::$T, b::Traced) = flipsign(promote(a, b)...)
+end
+Base.hypot(a::Traced, b::Real) = hypot(promote(a, b)...)
+Base.hypot(a::Real, b::Traced) = hypot(promote(a, b)...)
+Base.hypot(a::Traced, b::Real, c::Real, rest::Real...) = foldl(hypot, (b, c, rest...); init = a)
 Base.cbrt(a::Traced{S}) where {S<:Symbolic} = Traced{S}(casadi.sign(a.value) * casadi.power(casadi.abs(a.value), S(1 / 3)))
 SpecialFunctions.erf(a::Traced{S}) where {S<:Symbolic} = Traced{S}(casadi.erf(a.value))
 SpecialFunctions.erfinv(a::Traced{S}) where {S<:Symbolic} = Traced{S}(casadi.erfinv(a.value))
@@ -156,6 +193,7 @@ square_traced(A) = (@requires size(A, 1) == size(A, 2) "the matrix must be squar
 LinearAlgebra.det(A::AbstractMatrix{Traced{S}}) where {S<:Symbolic} = Traced{S}(casadi.det(casadi_matrix(square_traced(A))))
 function traced_inverse(A::AbstractMatrix{Traced{S}}) where {S<:Symbolic}
     n = size(square_traced(A), 1)
+    n == 1 && return fill(inv(only(A)), 1, 1)
     reshape(traced(casadi.reshape(casadi.inv(casadi_matrix(A)), n * n, 1)), n, n)
 end
 # LinearAlgebra has a method for strided matrices of any element type.
@@ -163,6 +201,7 @@ Base.inv(A::AbstractMatrix{Traced{S}}) where {S<:Symbolic} = traced_inverse(A)
 Base.inv(A::StridedMatrix{Traced{S}}) where {S<:Symbolic} = traced_inverse(A)
 function Base.:\(A::AbstractMatrix{Traced{S}}, b::AbstractVector{<:Real}) where {S<:Symbolic}
     @requires size(square_traced(A), 1) == length(b) "the matrix has $(size(A, 1)) rows and the vector $(length(b)) elements"
+    length(b) == 1 && return [convert(Traced{S}, only(b)) / only(A)]     # see `inv` of a scalar
     traced(casadi.solve(casadi_matrix(A), casadi_column(S, b)))
 end
 # LinearAlgebra solves its structured matrices with methods of their own, which are as

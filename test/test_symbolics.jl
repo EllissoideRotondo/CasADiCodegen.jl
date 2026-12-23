@@ -93,6 +93,15 @@ end
     @test casadi_eval(f, 4.0) == [[5.0], [2.0]]
 end
 
+@testset "an irrational constant is a number" begin
+    f = casadi_function("c", [x], [pi * x])
+    @test only(casadi_eval(f, 2.0)[1]) ≈ 2pi
+end
+
+@testset "a symbol that is an input twice is refused" begin
+    @test_throws r"x.*twice" casadi_function("f", [x, x], [x + 1])
+end
+
 @testset "expressions that cannot be translated are rejected with their name" begin
     @variables t
     @register_symbolic unknown(x)
