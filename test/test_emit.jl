@@ -135,6 +135,33 @@ end
     @test_throws ArgumentError generate_julia(demo_algorithm(), IOBuffer(); module_name = Symbol("not valid"))
 end
 
+@testset "a name that the generated code uses itself is refused" begin
+    x = SX.sym("x", 2)
+    y = [exp(x[1]) + x[2], casadi.if_else(x[1] > 0, x[2], 3)]
+    written(name) = generate_julia(CasadiFunction(name, [x], y), IOBuffer(); module_name = :Gen)
+    for name in ("exp", "length", "ifelse", "NAME", "StaticArraysCore")
+        @test_throws "pass another `name`" written(name)
+    end
+    @test_throws "pass another `module_name`" written("Gen")
+    @test_throws "pass another `name`" build_function(CasadiFunction("exp", [x], y))
+    @test_throws "pass another `name`" build_function(CasadiFunction("exp", [x], y); expression = Val{false}, cache = mktempdir())
+    # A name of Base that the code does not use, and the runtime functions, which have no name.
+    source = sprint(io -> generate_julia(CasadiFunction("sin", [x], y), io; module_name = :Gen))
+    owner = Module()
+    Base.include_string(owner, source)
+    expected = ([exp(0.5) + 2], [2.0])
+    @test Base.invokelatest(v -> getfield(owner.Gen, :sin)(v), [0.5, 2.0]) == expected
+    @test build_function(CasadiFunction("exp", [x], y); expression = Val{false})[1]([0.5, 2.0]) == expected
+end
+
+@testset "infinite and undefined constants in a source file" begin
+    x = SX.sym("x", 2)
+    f = CasadiFunction("f", [x], [vcat(SX(Inf) * x[2], x[1] * SX(-Inf), x[1] + SX(NaN), casadi.fmin(x[1], SX(Inf)))])
+    owner = Module()
+    Base.include_string(owner, sprint(io -> generate_julia(f, io; module_name = :Gen)))
+    @test isequal(Base.invokelatest(v -> owner.Gen.f(v), [0.5, 2.0]), [Inf, -Inf, NaN, 0.5])
+end
+
 @testset "source file runs without CasADi" begin
     alg = demo_algorithm()
     mktempdir() do dir

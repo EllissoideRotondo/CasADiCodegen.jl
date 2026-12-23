@@ -446,6 +446,47 @@ end
     @test h((zeros(40),), (v,))[1] == fill(2.0, 40)
 end
 
+@testset "wrapped arrays that share memory are refused, separate ones pass" begin
+    X = SX.sym("X", 2, 2)
+    _, g! = build_function(CasadiFunction("g", [X], [2 * X]); expression = Val{false})
+    P = [1.0 2.0; 3.0 4.0]
+    @test_throws "shares memory" g!((P,), (PermutedDimsArray(P, (2, 1)),))
+    d = [1.0, 2.0]
+    x = SX.sym("x", 2)
+    _, h! = build_function(CasadiFunction("h", [X], [vcat(X[1, 1], X[2, 2])]); expression = Val{false})
+    @test_throws "shares memory" h!((d,), (LinearAlgebra.Diagonal(d),))
+    @test_throws "shares memory" h!((d,), (LinearAlgebra.SymTridiagonal(d, [1.0]),))
+    @test h!((zeros(2),), (LinearAlgebra.Diagonal(d),))[1] == [1.0, 2.0]
+    # Two sparse matrices of one pattern can share their index vectors.
+    L = SX.sym("L", casadi.Sparsity.lower(2))
+    _, l! = build_function(CasadiFunction("l", [L], [2 * L]); expression = Val{false})
+    A = SparseMatrixCSC(casadi.Sparsity.lower(2))
+    nonzeros(A) .= [1.0, 2.0, 3.0]
+    B = SparseMatrixCSC(2, 2, A.colptr, A.rowval, zeros(3))
+    @test nonzeros(l!((B,), (A,))[1]) == [2.0, 4.0, 6.0]
+    @test_throws "shares memory" l!((A,), (A,))
+end
+
+@testset "integer arguments are floating-point numbers" begin
+    for T in (SX, MX), options in ((;), (; chunk_size = 2), (; expand = false))
+        x = T.sym("x", 2)
+        f = CasadiFunction("f", [x], [vcat(x[1] * x[1], x[1]^3, x[1] - x[2], x[1]^x[2], casadi.fmod(x[1], x[2]))])
+        g, g! = build_function(f; expression = Val{false}, options...)
+        h! = build_function(f; expression = Val{false}, nonzeros = true, options...)
+        for v in ([4_000_000_000, 3], UInt8[200, 201], Int32[100_000, 3], [4, -3], [4, 0], 1:2)
+            expected = g(Float64.(v))
+            @test isequal(g(v), expected)
+            @test isequal(g(SVector{2}(v)), SVector{5}(expected))
+            @test isequal(g!((zeros(5),), (v,))[1], expected)
+            @test isequal(h!((zeros(5),), (v,))[1], expected)
+        end
+    end
+    # A number in place of an array.
+    x = SX.sym("x")
+    g, _ = build_function(CasadiFunction("f", [x], [x * x]); expression = Val{false}, nanmath = false)
+    @test g(3) == [9.0]
+end
+
 "A vector whose indices start at zero."
 struct ZeroBased <: AbstractVector{Float64}
     data::Vector{Float64}

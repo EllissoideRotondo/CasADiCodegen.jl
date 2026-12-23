@@ -54,6 +54,10 @@ function aliasing_check(alg, ref)
     Any[:($(foldl((a, b) -> :($a || $b), terms)) && $(ref(:Helpers, :alias_error))($(alg.name)))]
 end
 
+"The statement that makes each integer argument a floating-point one; the other arguments stay themselves."
+float_arguments(alg, ref) = isempty(alg.nnz_in) ? Any[] :
+    Any[:(arg = $(Expr(:tuple, (:($(ref(:Helpers, :floating))(arg[$i])) for i in eachindex(alg.nnz_in))...)))]
+
 """
     axes_check(alg, ref; results) -> Vector{Expr}
 
@@ -121,7 +125,7 @@ function inplace_function(alg, signature, frame, core, index, check, ref, key)
     body = frame === nothing ? Any[inbounds_block(whole_statements(alg, ref; matrix_access(alg)...))] :
            framed_body(alg, frame, ref, key; matrix_places(alg, index)...)
     Expr(:function, signature, Expr(:block, count_checks(alg, ref)..., shape_checks(alg, ref; results = true)...,
-        axes_check(alg, ref; results = true)..., aliasing_check(alg, ref)..., sparse..., zero_fills(alg)..., body..., :(return res)))
+        axes_check(alg, ref; results = true)..., aliasing_check(alg, ref)..., float_arguments(alg, ref)..., sparse..., zero_fills(alg)..., body..., :(return res)))
 end
 
 argument_names(alg) = [Symbol(:arg, i) for i in eachindex(alg.sparsity_in::Vector{casadi.Sparsity})]
@@ -172,7 +176,7 @@ function static_function(alg, signature, frame, index, ref, key; vector_columns:
     results = [:($(static_type(SArray, output_dimensions(sp, vector_columns)))($(Expr(:tuple, values[j]...))))
                for (j, sp) in enumerate(alg.sparsity_out)]
     Expr(:function, signature, Expr(:block, :(arg = $(Expr(:tuple, argument_names(alg)...))),
-        shape_checks(alg, ref; results = false)..., axes_check(alg, ref; results = false)..., ELEMENT_TYPE, body...,
+        shape_checks(alg, ref; results = false)..., axes_check(alg, ref; results = false)..., float_arguments(alg, ref)..., ELEMENT_TYPE, body...,
         :(return $(Expr(:macrocall, Symbol("@inbounds"), nothing, returned(results))))))
 end
 
@@ -269,7 +273,6 @@ Return the in-place function on arrays in matrix shape as a runtime generated fu
 the function `index` and the `key` that the out-of-place forms share with it.
 """
 function runtime_inplace(alg, chunk_size::ChunkSize, ref)
-    generate(ex) = RuntimeGeneratedFunction(@__MODULE__, CONTEXT[], ex)
     tables = Dict(index_tables(alg))
     checks = Dict(place => Helpers.PatternCheck(indices) for (place, indices) in tables)
     index(kind, k) = tables[(kind, k)]
@@ -277,8 +280,8 @@ function runtime_inplace(alg, chunk_size::ChunkSize, ref)
     key = unique_key(alg.name)
     frame = runtime_frame(alg, chunk_size, ref)
     # Only a sparse matrix, which needs a pattern with structural zeros, sends a call to the function on nonzeros.
-    core = isempty(tables) ? nothing : RuntimeGeneratedFunctions.drop_expr(generate(entry_function(alg, :((res, arg)), frame, ref, key)))
-    inplace = generate(inplace_function(alg, :((res, arg)), frame, core, index, check, ref, key))
+    core = isempty(tables) ? nothing : RuntimeGeneratedFunctions.drop_expr(runtime_generated(entry_function(alg, :((res, arg)), frame, ref, key)))
+    inplace = runtime_generated(inplace_function(alg, :((res, arg)), frame, core, index, check, ref, key))
     (; inplace, frame, index, key)
 end
 
@@ -291,17 +294,16 @@ arrays when its first argument is a static array, or always with `force_SA`; wit
 `vector_columns`, it returns an output of one column as a matrix of one column.
 """
 function runtime_forms(alg, chunk_size::ChunkSize, ref, force_SA::Bool; vector_columns::Bool = true)
-    generate(ex) = RuntimeGeneratedFunction(@__MODULE__, CONTEXT[], ex)
     hold(g) = RuntimeGeneratedFunctions.drop_expr(g)
     (; inplace, frame, index, key) = runtime_inplace(alg, chunk_size, ref)
     arguments = argument_names(alg)
     signature = Expr(:tuple, arguments...)
     ordinary, static = methods_wanted(alg, force_SA)
     warning = static_warning(alg, static, ref, Symbol(key, :_static))
-    with_arrays = ordinary ? generate(outofplace_function(alg, signature, hold(inplace), ref; warning, vector_columns)) : nothing
-    with_static = static ? generate(static_function(alg, signature, frame, index, ref, key; vector_columns)) : nothing
+    with_arrays = ordinary ? runtime_generated(outofplace_function(alg, signature, hold(inplace), ref; warning, vector_columns)) : nothing
+    with_static = static ? runtime_generated(static_function(alg, signature, frame, index, ref, key; vector_columns)) : nothing
     outofplace = !ordinary ? with_static : !static ? with_arrays :
-        generate(Expr(:function, signature, Expr(:block,
+        runtime_generated(Expr(:function, signature, Expr(:block,
             :(return $(arguments[1]) isa $(ref(:StaticArraysCore, :StaticArray)) ?
                      $(hold(with_static))($(arguments...)) : $(hold(with_arrays))($(arguments...))))))
     # Without its expression a function is a value without fields, which a call passes without allocation.

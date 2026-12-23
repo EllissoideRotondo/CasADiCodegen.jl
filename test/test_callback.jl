@@ -237,3 +237,18 @@ end
     @test g([zeros(2)], ([1.0], [3.0, 4.0])) == [[9.0, 4.0]]
     @test runs[] == 1
 end
+
+# A runtime generated function is found again by the content of its code, and the content
+# of two closures over equal arrays is equal.
+@testset "two Julia functions with equal captured values stay apart" begin
+    x = MX.sym("x", 1)
+    f(p) = CasadiFunction("f", [x], [callback(v -> p[1] .* v, "law", (1,), (1,))(x)])
+    for options in ((;), (; expand = false), (; nonzeros = true), (; force_SA = true))
+        value(g) = options == (; nonzeros = true) ? g((zeros(1),), ([1.0],))[1] : g[1]([1.0])
+        p, q = [1.0], [1.0]
+        g, h = (build_function(f(r); expression = Val{false}, options...) for r in (p, q))
+        q[1] = 5.0
+        @test value(g) == [1.0]
+        @test value(h) == [5.0]
+    end
+end

@@ -30,7 +30,31 @@ is_stored(a) = false""",
     :checked => "checked(f, arguments...) = f(arguments...)",
     # A result that shares memory with an argument is refused: the code reads the arguments
     # in place while it writes the results, and zeroes a sparse result before it reads them.
-    :aliased => "aliased(r, a) = r isa AbstractArray && a isa AbstractArray && Base.mightalias(r, a)",
+    # `Base.mightalias` does not look into every wrapper, such as `Diagonal`, thus `memories`
+    # lists the arrays with the elements of a wrapper. The index vectors of a sparse matrix
+    # are not among them, because two matrices of one pattern can share those.
+    :aliased => """
+aliased(r, a) = false
+aliased(r::DenseArray, a::DenseArray) = !isempty(r) && !isempty(a) && Base.mightalias(r, a)
+function aliased(r::AbstractArray, a::AbstractArray)
+    (isempty(r) || isempty(a)) && return false
+    r isa SubArray && a isa SubArray && parent(r) === parent(a) && return Base.mightalias(r, a)
+    any(x -> any(y -> Base.mightalias(x, y), memories(a)), memories(r))
+end
+memories(a::Union{DenseArray,SubArray{<:Any,<:Any,<:DenseArray}}) = (a,)
+function memories(a::AbstractArray)
+    fields = ntuple(k -> isdefined(a, k) ? getfield(a, k) : nothing, Val(fieldcount(typeof(a))))
+    held = element_fields(eltype(a), fields...)
+    isempty(held) ? (a,) : held
+end
+element_fields(::Type) = ()
+element_fields(::Type{T}, field, fields...) where {T} = element_fields(T, fields...)
+element_fields(::Type{T}, field::AbstractArray{T}, fields...) where {T} = (memories(field)..., element_fields(T, fields...)...)""",
+    # An integer argument is converted, because the arithmetic of integers overflows.
+    :floating => """
+floating(a) = a
+floating(a::Integer) = Float64(a)
+floating(a::AbstractArray{<:Integer}) = convert(AbstractArray{Float64}, a)""",
     :alias_error => "@noinline alias_error(name::String) = throw(ArgumentError(string(name, \": a result array shares memory with an argument; pass separate arrays\")))",
     # Generated code reads and writes elements 1, 2, ... without bounds checks.
     :offset => "offset(a) = a isa AbstractArray && Base.has_offset_axes(a)",

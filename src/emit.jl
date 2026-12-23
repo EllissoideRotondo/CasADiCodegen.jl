@@ -5,6 +5,25 @@ const UNSPLIT_LIMIT = 50_000
 
 unique_key(name) = gensym(string(name))
 
+"""
+    runtime_generated(ex) -> RuntimeGeneratedFunction
+
+Return the function with the expression `ex`. RuntimeGeneratedFunctions.jl finds a body
+again by its content, in which two closures over equal values are equal. A body that holds
+an object with fields, such as a closure, thus gets a symbol of its own, so that a later
+function does not call the object of an earlier one.
+"""
+function runtime_generated(ex::Expr)
+    holds_object(ex) && pushfirst!(ex.args[2].args, QuoteNode(gensym(:body)))
+    RuntimeGeneratedFunction(@__MODULE__, CONTEXT[], ex)
+end
+
+"Does an expression hold an object other than code, a constant table and a function without fields?"
+holds_object(ex::Expr) = any(holds_object, ex.args)
+holds_object(::Union{Symbol,Number,String,QuoteNode,GlobalRef,LineNumberNode,Module,Type,Nothing,
+                     Vector{<:Number},Helpers.PatternCheck}) = false
+holds_object(x) = !Base.issingletontype(typeof(x))
+
 "A scalar function of at most this number of instructions, in one piece, has its calls by `build_inplace` compiled inline."
 const INLINE_LIMIT = 256
 
@@ -286,7 +305,7 @@ named_frame(alg::Algorithm, name::Symbol, chunk_size::ChunkSize, ref; julia = id
 
 "The sub-functions of split code as runtime generated functions `(w) -> nothing`; none when the algorithm is one chunk."
 function runtime_frame(alg::Algorithm, chunk_size::ChunkSize, ref)
-    generate(ex) = RuntimeGeneratedFunctions.drop_expr(RuntimeGeneratedFunction(@__MODULE__, CONTEXT[], ex))
+    generate(ex) = RuntimeGeneratedFunctions.drop_expr(runtime_generated(ex))
     scalar_frame(alg, Any[generate(chunk_function(:((w,)), statements)) for statements in split_statements(alg, chunk_size, ref)])
 end
 
@@ -299,7 +318,26 @@ all statements of scalar code without a frame, or the statements of
 """
 function entry_function(alg, signature, frame, ref, key)
     body = frame === nothing ? Any[inbounds_block(whole_statements(alg, ref))] : framed_body(alg, frame, ref, key)
-    Expr(:function, signature, Expr(:block, io_checks(alg, ref)..., axes_check(alg, ref; results = true)..., aliasing_check(alg, ref)..., body..., :(return res)))
+    Expr(:function, signature, Expr(:block, io_checks(alg, ref)..., axes_check(alg, ref; results = true)..., aliasing_check(alg, ref)..., float_arguments(alg, ref)..., body..., :(return res)))
+end
+
+"The names of Base that the code `ex` uses are added to `names`."
+base_names!(names::Set{Symbol}, ex) = names
+base_names!(names::Set{Symbol}, s::Symbol) = isdefined(Base, s) ? push!(names, s) : names
+base_names!(names::Set{Symbol}, ex::Expr) = foldl(base_names!, ex.head === :function ? ex.args[2:end] : ex.args; init = names)
+
+"""
+    check_names(alg, defined, definitions, others = ())
+
+Refuse a name of `defined`, the names that the code defines for the user, which the code
+of `definitions` takes from Base or which `others` holds.
+"""
+function check_names(alg, defined::NamedTuple, definitions, others = ())
+    used = union!(foldl(base_names!, definitions; init = Set{Symbol}()), others)
+    for (kind, name) in pairs(defined)
+        keyword = kind === :module_name ? "module_name" : "name"
+        @requires !(name in used) "$(alg.name): the generated code needs the name `$name` itself; pass another `$keyword`"
+    end
 end
 
 chunk_function(signature, statements) =
@@ -329,7 +367,7 @@ One runtime generated function `(res, arg) -> res`, which holds the functions
 that it calls in its body.
 """
 runtime_function(alg, chunk_size::ChunkSize, ref) =
-    RuntimeGeneratedFunctions.drop_expr(RuntimeGeneratedFunction(@__MODULE__, CONTEXT[],
+    RuntimeGeneratedFunctions.drop_expr(runtime_generated(
         entry_function(alg, :((res, arg)), runtime_frame(alg, chunk_size, ref), ref, unique_key(alg.name))))
 
 function_name(alg) = alg.name
@@ -617,9 +655,11 @@ function build_function(f; expression = Val{true},
                runtime_function(alg, chunk_size, ref)
     end
     if expression_flag(expression)
-        Expr(:block, function_definitions(alg, core_name(name), chunk_size, ref; key = unique_key)...,
-             form_definitions(alg, name, chunk_size, ref, force_SA; key = unique_key, log_id = unique_key(Symbol(name, :_static)),
-                              vector_columns)...)
+        definitions = Expr[function_definitions(alg, core_name(name), chunk_size, ref; key = unique_key);
+                           form_definitions(alg, name, chunk_size, ref, force_SA; key = unique_key, log_id = unique_key(Symbol(name, :_static)),
+                                            vector_columns)]
+        check_names(alg, (; name, outofplace = outofplace_name(name)), definitions)
+        Expr(:block, definitions...)
     else
         runtime_forms(alg, chunk_size, ref, force_SA; vector_columns)
     end

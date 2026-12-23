@@ -759,7 +759,6 @@ statements of its callers, as are the constant table and the index table.
 """
 function runtime_frame(alg::MXAlgorithm, chunk_size::ChunkSize, ref)
     em, (layout, statements) = emission(alg, :entry, chunk_size, ref)
-    generate(ex) = RuntimeGeneratedFunction(@__MODULE__, CONTEXT[], ex)
     values = Dict{Symbol,Any}()
     values[em.constants_name], values[em.indices_name] = em.constants, em.indices
     sites = call_sites(last.(em.julia))
@@ -768,7 +767,7 @@ function runtime_frame(alg::MXAlgorithm, chunk_size::ChunkSize, ref)
     end
     for (callee, body) in em.definitions
         ex = chunk_function(:((w,)), Any[substitute(s, values) for s in body])
-        values[callee] = RuntimeGeneratedFunctions.drop_expr(generate(ex))
+        values[callee] = RuntimeGeneratedFunctions.drop_expr(runtime_generated(ex))
     end
     (layout, Any[first_statements(sites)..., (substitute(s, values) for s in statements)...])
 end
