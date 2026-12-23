@@ -429,6 +429,14 @@ end
     @test_throws "derivatives by x" lin([false, true, true])
     @test_throws "derivatives by u" lin([true, false, true])
     @test casadi_eval(lin([true, true, false]), [1.0, 2.0], 0.0, 4.0)[1] == [0, -4, 1, 0]    # no derivative by p is taken
+    # The derivative by an argument that the function does not depend on is zero, with the option and without it.
+    free = CasadiFunction("free", [x, u, p], [x[1]], Dict("is_diff_in" => [true, false, true]))
+    # A call of a function whose derivatives are disabled counts as a dependence.
+    a = SX.sym("a")
+    inner = CasadiFunction("inner", [a], [a^2], Dict("is_diff_in" => [false]))
+    outer = CasadiFunction("outer", [x, u, p], [inner(u)], Dict("is_diff_in" => [true, false, true]))
+    @test_throws "derivatives by u" CasADiCodegen.linearization_function(marked([x, u, p], trues(3)), outer)
+    @test casadi_eval(CasADiCodegen.linearization_function(marked([x, u, p], trues(3)), free), [1.0, 2.0], 0.0, 4.0)[4] == [0]
     g = CasadiFunction("g", [x, z, u, p], [z - x[1]], Dict("is_diff_in" => [true, false, true, true]))
     @test_throws "derivatives by z" CasADiCodegen.linearization_function(marked([x, z, u, p], trues(4)), g, output([x, z, u, p]))
 end

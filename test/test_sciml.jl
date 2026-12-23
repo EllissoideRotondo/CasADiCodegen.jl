@@ -403,6 +403,26 @@ const AUTO = (; specialize = SciMLBase.AutoSpecialize)
             @test solution.u[end][2] ≈ 0.5 + 0.1state atol = 1e-8
         end
     end
+    # Bug: a solve that stopped inside an interval left the controls of that interval in the parameters of the problem.
+    @testset "each solve has its own controls" begin
+        y, z = MX.sym("y"), MX.sym("z")
+        rule = CC.integrator("rule", "idas", Dict("x" => y, "z" => z, "u" => c, "ode" => -0.7y + z, "alg" => z - c - 0.1y), 0.0, [0.5, 1.0, 1.5])
+        problem = SciMLBase.ODEProblem(rule, [1.0]; z0 = [1.1], u = [1.0, -2.0, 0.5], AUTO...)
+        tolerances = (; abstol = 1e-10, reltol = 1e-10)
+        expected = SciMLBase.solve(problem, Rodas5P(); tolerances...).u
+        stepped = SciMLBase.init(problem, Rodas5P(); tolerances...)
+        SciMLBase.step!(stepped, 1.2, true)
+        @test stepped.p == [0.5] && problem.p == [1.0]
+        @test SciMLBase.solve(problem, Rodas5P(); tolerances...).u == expected
+        # The other solve changed nothing in the first one.
+        SciMLBase.solve!(stepped)
+        @test stepped.sol.u[end] ≈ expected[end] atol = 1e-8
+        # A later start, with the parameters and the algebraic state of its interval.
+        later = SciMLBase.remake(problem; tspan = (0.7, 1.5), u0 = [1.0, -1.9], p = [-2.0])
+        first_solve = SciMLBase.solve(later, Rodas5P(); tolerances...)
+        @test SciMLBase.successful_retcode(first_solve)
+        @test SciMLBase.solve(later, Rodas5P(); tolerances...).u == first_solve.u
+    end
     @testset "algebraic states give a mass matrix" begin
         z = MX.sym("z")
         # z = p x1 at each time, so that x1' = -z is a decay with the rate p.

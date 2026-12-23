@@ -8,11 +8,33 @@ Throw an `ArgumentError` if the options `is_diff_in` and `is_diff_out` of `f` di
 derivatives of its first result by the argument `i`, which the message calls `argument`: by
 default "the state" for 0 and "the parameters" for 1.
 CasADi takes such a derivative as zero in the call of an MX function, without an error. The
-message starts with `label` and ends with `remedy`.
+message starts with `label` and ends with `remedy`. A result in whose graph the argument does
+not occur has the derivative zero with the option too, so it is accepted.
 """
 function check_differentiable(label, f::casadi.Function, i::Int; argument = i == 0 ? "the state" : "the parameters", remedy = "")
-    @requires casadi.is_diff_in(f, i) "$label: the option `is_diff_in` of \"$(casadi.name(f))\" disables the derivatives by $argument$remedy"
+    @requires casadi.is_diff_in(f, i) || !occurs(f, i) "$label: the option `is_diff_in` of \"$(casadi.name(f))\" disables the derivatives by $argument$remedy"
     @requires casadi.is_diff_out(f, 0) "$label: the option `is_diff_out` of \"$(casadi.name(f))\" disables the derivatives of its first result$remedy"
+end
+
+"""
+    occurs(f, i) -> Bool
+
+Return whether the argument `i` of `f` occurs in the graph of its first result; always true
+when `f` is not an SX or MX function, because its graph is not read. `casadi.depends_on` does
+not answer this question: it takes a call whose derivatives are disabled as independent.
+"""
+function occurs(f::casadi.Function, i::Int)
+    if casadi.is_a(f, "SXFunction")
+        arguments = SX[x for x in casadi.sx_in(f)]
+        result = first(as_list(casadi.call(f, arguments, true, false)))
+    elseif casadi.is_a(f, "MXFunction")
+        arguments = MX[x for x in casadi.mx_in(f)]
+        result = first(defining_outputs(f))
+    else
+        return true
+    end
+    found = casadi.symvar(result)
+    !isempty(found) && casadi.depends_on(casadi.veccat(found), arguments[i+1])
 end
 
 """

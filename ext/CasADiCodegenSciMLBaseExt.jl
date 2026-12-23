@@ -420,12 +420,24 @@ function event_time(state, s::EventSolver, ::Type{T}) where {T}
     u, t = integrator.u, integrator.t
     flow = similar(u)
     s.rhs(flow, u, integrator.p, t)
-    h = T(sqrt(eps(Float64)))
+    h = T(time_step(t))
     residual = element(s, state, u, t)
     # The rows of the algebraic states hold residuals, so those states follow from their equations at the later time.
     moved = CasADiCodegen.Codegen.consistent!(u .+ h .* flow, s.rhs, integrator.p, t + h)
     slope = (element(s, state, moved, t + h) - residual) / h
     t - residual / slope
+end
+
+"""
+    time_step(t) -> Float64
+
+Return the step of a finite difference from the time `t`: the square root of the spacing of
+the numbers at `t`, or at 1 for a smaller `t`. It is a multiple of that spacing, so that
+rounding does not change the time after the step.
+"""
+function time_step(t)
+    spacing = eps(Float64(max(1, abs(SciMLBase.value(t)))))
+    round(sqrt(spacing) / spacing) * spacing
 end
 
 "The element of the event function that ended the run of `state`, at the state `u` and the time `t`."
@@ -537,7 +549,7 @@ function near_surface!(near::Vector{Int}, s::EventSolver, integrator, previous::
     g = value(u, t)
     flow = similar(u)
     s.rhs(flow, u, q, t)
-    h = T(integrator.tdir * sqrt(eps(Float64)) * max(1, abs(t)))   # a step in the direction of the integration
+    h = T(integrator.tdir * time_step(t))   # a step in the direction of the integration
     rate = (value(CasADiCodegen.Codegen.consistent!(u .+ h .* flow, s.rhs, q, t + h), t + h) - g) / abs(h)
     opts = integrator.opts
     tolerance(x, i) = x isa Number ? x : x[i]
@@ -2205,8 +2217,11 @@ An event function gives a callback: when one of its values changes its sign from
 to negative, the state becomes that of the option `transition` of `I`. The vectors must
 have the sizes of `I`. A `callback` among the options runs after the one that changes the
 controls and after that of the events. The callback writes the controls into the
-parameters of the problem, so do not solve one problem with several intervals from two
-tasks at the same time. See [Run CasADi solver objects with SciML solvers](@ref).
+parameters of the integrator. With more than one block of controls the option `alias` is
+`ODEAliasSpecifier(alias_p = false)`, so that each integrator of OrdinaryDiffEq.jl has its
+own copy. A solver that does not have this option, such as those of Sundials.jl, writes into
+the parameters of the problem; do not solve one problem with it from two tasks at the same
+time. See [Run CasADi solver objects with SciML solvers](@ref).
 
 # Examples
 ```julia
@@ -2239,10 +2254,15 @@ function SciMLBase.ODEProblem(I::CasADiCodegen.Function, x0::AbstractVector{<:Re
         found = event_callback(model.name, rhs, emitted(events.zero), emitted(events.jump), model.events, Ref(0), typemax(Int))
         callback = callback === nothing ? found : SciMLBase.CallbackSet(found, callback)
     end
-    model.nu > 0 && intervals > 1 && (callback = control_changes(controls, first_controls, model.times, model.np, rhs, callback))
+    # Each integrator changes its own parameters, so a solve that stops inside an interval leaves those of the problem as they are.
+    own = (;)
+    if model.nu > 0 && intervals > 1
+        callback = control_changes(controls, first_controls, model.times, model.np, rhs, callback)
+        own = (; alias = SciMLBase.ODEAliasSpecifier(alias_p = false))
+    end
     changes = callback === nothing ? (;) : (; callback)
     SciMLBase.ODEProblem(f, float([x0; z0; zeros(model.nq)]), (model.t0, model.times[end]), float([p; first_controls]);
-                         saveat = model.times, model.tolerances..., options..., changes...)
+                         saveat = model.times, own..., model.tolerances..., options..., changes...)
 end
 
 """
@@ -2470,8 +2490,9 @@ interval are the parameters after the first `np`. The callback writes them at th
 a solve and at each output time. It makes the solver stop at each output time, so that no
 step crosses a jump of the right side, whatever the time span and the `tstops` of the
 solve. After each change the algebraic states satisfy the equations of `rhs` with the new
-controls (see `CasADiCodegen.Codegen.consistent!`). At the end of a solve it writes the first
-controls again, because the next solve checks its initial state before any callback runs.
+controls (see `CasADiCodegen.Codegen.consistent!`). At the end of a solve it writes the
+controls of the problem again, or `first_controls` when the integrator uses the parameters of
+the problem itself, because the next solve checks its initial state before any callback runs.
 `callback` is a callback of the user or `nothing`; it runs after the change of the
 controls.
 """
@@ -2488,7 +2509,11 @@ function control_changes(controls::Matrix{Float64}, first_controls::Vector{Float
         first, last = minmax(t, integrator.sol.prob.tspan[2])
         foreach(stop -> first < stop < last && SciMLBase.add_tstop!(integrator, stop), unique(times))
     end
-    restore!(_, _, _, integrator) = (integrator.p[slots] .= first_controls; nothing)
+    function restore!(_, _, _, integrator)
+        given = integrator.sol.prob.p
+        integrator.p[slots] .= integrator.p === given ? first_controls : view(given, slots)
+        nothing
+    end
     change = SciMLBase.DiscreteCallback((_, t, _) -> t in times, change!; initialize = start!, finalize = restore!, save_positions = (false, false))
     callback === nothing ? change : SciMLBase.CallbackSet(change, callback)
 end
@@ -2819,7 +2844,8 @@ negative at a lower bound. `tolerance` is that of `active_side`.
 The multiplier of a bound that is not active is exactly zero, because CasADi reads the
 active bounds from the signs of the multipliers when it differentiates the solution. The
 others are the solution of the equation above by least squares, among the values with the
-right signs (see `signed_least_squares`). A multiplier that is zero to rounding is zero.
+right signs (see `signed_least_squares`). A multiplier whose term in that equation is zero to
+rounding is zero.
 When the gradients of the active bounds depend on each other, the multipliers are not
 unique, and the result is one solution, with zeros for the bounds that it does not need.
 """
@@ -2839,8 +2865,8 @@ end
     signed_least_squares(A, b, signs, least) -> x
 
 Return the `x` that minimizes the norm of `A * x - b`, where `x[k]` is zero or has the sign
-`signs[k]`, and any value when `signs[k]` is 0. An `x[k]` with a sign and a size of at most
-`least` is zero.
+`signs[k]`, and any value when `signs[k]` is 0. An `x[k]` with a sign is zero when the norm
+of its term `A[:, k] * x[k]` is at most `least`.
 
 The method is that of Lawson and Hanson (Solving Least Squares Problems, 1974, chapter 23).
 The columns with a sign that it uses are linearly independent. Throws an error when the
@@ -2848,11 +2874,19 @@ method does not end in `10 * (length(x) + 1)` steps.
 """
 function signed_least_squares(A::Matrix{Float64}, b::Vector{Float64}, signs::Vector{Int}, least::Float64)
     n = length(signs)
+    # With columns of the norm 1, the size of an unknown is the norm of its term, whatever the units of the column.
+    scales = Float64[(s = LinearAlgebra.norm(column); iszero(s) ? 1.0 : s) for column in eachcol(A)]
+    signed_unit_least_squares(A ./ scales', b, signs, least) ./ scales
+end
+
+"The method of `signed_least_squares` for a matrix `A` whose columns have the norm 1 or are zero."
+function signed_unit_least_squares(A::Matrix{Float64}, b::Vector{Float64}, signs::Vector{Int}, least::Float64)
+    n = length(signs)
     solved(set) = isempty(set) ? Float64[] : LinearAlgebra.qr(A[:, set], LinearAlgebra.ColumnNorm()) \ b
     x, used, refused = zeros(n), signs .== 0, falses(n)
     x[used] = solved(findall(used))
     # The change of `x[k]` alone that minimizes the norm, in the direction of its sign.
-    gain(k, rest) = used[k] || refused[k] ? 0.0 : signs[k] * LinearAlgebra.dot(view(A, :, k), rest) / max(sum(abs2, view(A, :, k)), floatmin())
+    gain(k, rest) = used[k] || refused[k] ? 0.0 : signs[k] * LinearAlgebra.dot(view(A, :, k), rest)
     for _ in 1:10(n + 1)
         # Loop invariant: `x` is zero outside `used`, each value has its sign, and `x[used]` is the least-squares solution.
         rest = b - A * x

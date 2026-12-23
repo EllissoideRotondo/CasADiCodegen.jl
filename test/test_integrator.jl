@@ -383,6 +383,14 @@ end
     drop = build_function(CasADiCodegen.Function("d", [x0, q], [D(x0, q, MX(0.0), MX(20.0))[2]]); nonzeros = true, expression = Val{false})
     event(v) = (res = [zeros(eltype(v), 1)]; drop(res, (v[1:2], v[3:3])); res[1][1])
     @test isapprox(ForwardDiff.gradient(event, [10.0, 3.0, 9.81]), ForwardDiff.gradient(landing, [10.0, 3.0, 9.81]); atol = 1e-8)
+    # Bug: at a large time the step of a finite difference was less than the spacing of the numbers.
+    # The surface moves with the speed 0.5, so x1 = a + v (t - T0) reaches it after (1 - a) / (v - 0.5).
+    t, T0 = SX.sym("t"), 8.0e8
+    moving = Dict("x" => x, "t" => t, "ode" => vcat(x[2], SX(0.0)), "zero" => x[1] - 0.5 * (t - T0) - 1)
+    M = integrator("moving", Vern9(), moving; TIGHT..., specialize = SciMLBase.FullSpecialize)
+    reach = build_function(CasADiCodegen.Function("m", [x0], [M(x0, MX(T0), MX(T0 + 10))[2]]); nonzeros = true, expression = Val{false})
+    crossing(v) = (res = [zeros(eltype(v), 1)]; reach(res, (v,)); res[1][1])
+    @test ForwardDiff.gradient(crossing, [0.3, 2.0]) ≈ [-1 / 1.5, -0.7 / 1.5^2] rtol = 1e-6
 end
 
 # More than one event: `events` counts them, the entry "transition" gives the state after

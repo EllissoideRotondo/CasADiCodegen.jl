@@ -130,6 +130,13 @@ end
     # A constraint at its bound shares the gradient with the bound of an unknown.
     lam_x, lam_g = multipliers([-1.0, -3.0], [1.0 1.0], [1.0, 1.0], [-Inf, -Inf], [Inf, 1.0], [2.0], [-Inf], [2.0])
     @test lam_x ≈ [0.0, 2.0] && lam_g ≈ [1.0]
+    # Bug: the multiplier of a constraint with a large gradient was zero. Only its product with that gradient counts.
+    for s in (1e-9, 1e9)
+        lam_x, lam_g = multipliers([-2.0, -2.0], [s s], [0.5, 0.5], [-Inf, -Inf], [Inf, Inf], [s], [-Inf], [s])
+        @test lam_g ≈ [2 / s] rtol = 1e-14
+        @test iszero(lam_x)
+        @test multipliers([-1e-10, -1e-10], [s s], [0.5, 0.5], [-Inf, -Inf], [Inf, Inf], [s], [-Inf], [s])[2] == [0.0]
+    end
     # Bug: with more active constraints than unknowns, a multiplier had the wrong sign or the equation had a residual.
     for (gradient, J) in (([3.0, -4.0], [2.0 1.0; 0.0 1.0; 1.0 0.0; -1.0 1.0]), ([1.0, 2.0], [0.0 2.0; 1.0 0.0; -2.0 -2.0]))
         m = size(J, 1)

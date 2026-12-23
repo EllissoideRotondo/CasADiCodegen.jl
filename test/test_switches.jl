@@ -356,6 +356,22 @@ end
     @test evaluated([s, w], [casadi.densify(smoothed(casadi.if_else(s < 0.5, s, 2s), w))], values, 1e-3) ≈ [0.2, 0, 0, 1.8] rtol = 1e-14
 end
 
+@testset "smoothed of a map of another function than an SX or MX function" begin
+    x, w = MX.sym("x"), MX.sym("w")
+    f = CasadiFunction("f", [x], [x * abs(x)])
+    pair, Y = casadi.map(f, 2), MX.sym("Y", 1, 4)
+    points = [-1.0 2.0 -3.0 4.0]
+    for nested in (casadi.map(f, 4, "thread", 2), casadi.map(pair, 2))
+        @test evaluated([Y, w], [smoothed(nested(Y), w)], points, 1e-3) ≈ vec(points .* abs.(points)) rtol = 1e-14
+        @test isempty(CasADiCodegen.nonsmooth_operations(CasadiFunction("s", [Y, w], [smoothed(nested(Y), w)])))
+    end
+    # A solver stays as it is, as in a call without `map`; the switch around it is rewritten.
+    z = MX.sym("z")
+    root = casadi.rootfinder("root", "newton", CasadiFunction("r", [z, x], [z - x]))
+    mapped = smoothed(abs(casadi.map(root, 4)(MX(zeros(1, 4)), Y)), w)
+    @test CasADiCodegen.nonsmooth_operations(CasadiFunction("s", [Y, w], [mapped]); expand = false) == []
+end
+
 # CasADi writes each block of a concatenated result with an instruction of its own.
 @testset "smoothed of an MX function with a concatenated result" begin
     x, u = MX.sym("x", 2), MX.sym("u", 2)

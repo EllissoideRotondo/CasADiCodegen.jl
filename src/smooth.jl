@@ -428,7 +428,7 @@ end
 """
     smoothed_callee(g, flags, s) -> (h, changed, flags)
 
-The transform `h` of the SX or MX function `g` whose inputs have the flags `flags`: the
+The transform `h` of the function `g` whose inputs have the flags `flags`: the
 inputs of `g` and the width at the end. `changed` tells whether a switch was rewritten.
 Each pair of a function and its flags is transformed once.
 """
@@ -444,7 +444,7 @@ end
 """
     transformed_function(g, flags, s, name, input) -> (h, changed, flags)
 
-The function `name` with the inputs of the SX or MX function `g` and the scalar input
+The function `name` with the inputs of the function `g` and the scalar input
 `input` at the end, the width, whose results are those of `g` with the switches on the
 inputs with the flag SELECTED rewritten. `changed` tells whether a switch was rewritten,
 and `flags` holds the flag of each result.
@@ -459,10 +459,12 @@ function transformed_function(g::casadi.Function, flags::Vector{UInt8}, s::Smoot
         results, out_flags = smooth_scalar(g, [last(x) for x in symbols], flags, width, s)
         h = Front.Function(name, [SX[first(x) for x in symbols]..., width], results, [names_in; input], names_out)
     else
-        @requires casadi.is_a(g, "MXFunction") "smoothed: function \"$(casadi.name(g))\" is not an SX or MX function"
         width = MX.sym(input)
-        symbols = MX[x for x in casadi.mx_in(g)]
-        results, out_flags = smooth_graph(defining_outputs(g), symbols, flags, width, s)
+        # The graph of another function, such as a map or a solver, is one call of it, which `smooth_call` replaces or keeps.
+        graph = casadi.is_a(g, "MXFunction") ? g : (x = MX[x for x in casadi.mx_in(g)];
+            Front.Function(derived_name(casadi.name(g), "_call"), x, as_list(casadi.call(g, x, false, false)), names_in, names_out))
+        symbols = MX[x for x in casadi.mx_in(graph)]
+        results, out_flags = smooth_graph(defining_outputs(graph), symbols, flags, width, s)
         h = Front.Function(name, [symbols..., width], results, [names_in; input], names_out)
     end
     h, s.rewrites > before, out_flags
