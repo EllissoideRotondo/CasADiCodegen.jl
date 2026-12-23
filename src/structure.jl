@@ -56,7 +56,8 @@ A = ∂f/∂x, \\quad B = ∂f/∂u, \\quad C = ∂h/∂x, \\quad D = ∂h/∂u.
 ```
 
 `f` and `h` are CasADi functions of the column vectors `x`, `u` and `p`, with one column
-vector as their result; `f` has the size of `x`. For a model without parameters, `p` has
+vector as their result; `f` has the size of `x`. A function whose options `is_diff_in` and
+`is_diff_out` disable a derivative that the matrices need throws an `ArgumentError`. For a model without parameters, `p` has
 no elements. The matrices are dense; with `sparse = true` they keep the sparsity patterns
 of the Jacobians. [`linearization`](@ref linearization) gives the generated
 code of this function.
@@ -108,13 +109,16 @@ function linearization_function(f::casadi.Function, g::casadi.Function, h::casad
     lin
 end
 
-"Check that the functions `fs` take the column vectors `names` and return one column vector each, with the same argument sizes."
+"Check that the functions `fs` take the column vectors `names` and return one column vector each, with the same argument sizes and with derivatives by each argument but `p`."
 function check_linearization_arguments(fs, names)
     n = length(names)
     for g in fs
         @requires casadi.n_in(g) == n && casadi.n_out(g) == 1 && all(casadi.size2_in(g, i) == 1 for i in 0:n-1) && casadi.size2_out(g, 0) == 1 "linearization: \"$(casadi.name(g))\" must take the arguments ($(join(names, ", "))) as column vectors and return one column vector"
     end
     @requires all(casadi.size1_in(g, i) == casadi.size1_in(first(fs), i) for g in fs for i in 0:n-1) "linearization: \"$(join(map(casadi.name, fs), "\", \""))\" must take arguments of the same sizes"
+    for g in fs, (i, name) in enumerate(names)
+        name == "p" || casadi.size1_in(g, i - 1) == 0 || check_differentiable("linearization", g, i - 1; argument = name)
+    end
     nothing
 end
 

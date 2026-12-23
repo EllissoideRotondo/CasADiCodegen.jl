@@ -2,15 +2,16 @@
 # and by the parameters, integrated together with x.
 
 """
-    check_differentiable(label, f, i; remedy = "")
+    check_differentiable(label, f, i; argument = ..., remedy = "")
 
 Throw an `ArgumentError` if the options `is_diff_in` and `is_diff_out` of `f` disable the
-derivatives of its first result by the argument `i`: 0 for the state, 1 for the parameters.
+derivatives of its first result by the argument `i`, which the message calls `argument`: by
+default "the state" for 0 and "the parameters" for 1.
 CasADi takes such a derivative as zero in the call of an MX function, without an error. The
 message starts with `label` and ends with `remedy`.
 """
-function check_differentiable(label, f::casadi.Function, i::Int; remedy = "")
-    @requires casadi.is_diff_in(f, i) "$label: the option `is_diff_in` of \"$(casadi.name(f))\" disables the derivatives by the $(i == 0 ? "state" : "parameters")$remedy"
+function check_differentiable(label, f::casadi.Function, i::Int; argument = i == 0 ? "the state" : "the parameters", remedy = "")
+    @requires casadi.is_diff_in(f, i) "$label: the option `is_diff_in` of \"$(casadi.name(f))\" disables the derivatives by $argument$remedy"
     @requires casadi.is_diff_out(f, 0) "$label: the option `is_diff_out` of \"$(casadi.name(f))\" disables the derivatives of its first result$remedy"
 end
 

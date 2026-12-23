@@ -59,6 +59,9 @@ inside a function that CasADi does not inline.
 - `generate_julia` writes each call by its full name and imports its package, so it
   rejects closures and a Jacobian from a backend; the package must be in the
   environment that loads the file.
+- The functions must not change their arguments. Matrix code passes views of its work
+  vector, so a changed argument gives wrong results elsewhere in the model, without an
+  error. Copy the argument first, or use an operation that returns a new array.
 - The functions must accept the number type of the call, such as dual numbers.
 - Each wrapped Julia function stays in memory for the life of the session, so make
   callbacks, integrators and rootfinders once, not in a loop.

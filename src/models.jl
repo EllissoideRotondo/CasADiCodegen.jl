@@ -100,7 +100,7 @@ struct Differential
 end
 
 function (D::Differential)(e::SX)
-    if casadi.is_valid_input(e)
+    if casadi.is_valid_input(e) && casadi.is_dense(e)    # the structural zeros of a sparse matrix are not symbols
         result = [casadi.is_equal(s, D.t) ? SX(1) : derivative_symbol(s) for s in elements(e)]
         return reshape(column(result), size(e)...)
     end

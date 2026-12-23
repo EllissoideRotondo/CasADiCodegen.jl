@@ -140,7 +140,8 @@ const SELECTED, SOFT, TRUTH = 0x01, 0x02, 0x04
 
 "Operations that copy or rearrange values, so that a matrix of conditions stays one."
 const TRUTH_PRESERVING = (:OP_ASSIGN, :OP_GETNONZEROS, :OP_RESHAPE, :OP_TRANSPOSE, :OP_HORZCAT, :OP_VERTCAT, :OP_DIAGCAT,
-                          :OP_HORZSPLIT, :OP_VERTSPLIT, :OP_DIAGSPLIT, :OP_SUBREF, :OP_SPARSITY_CAST)
+                          :OP_HORZSPLIT, :OP_VERTSPLIT, :OP_DIAGSPLIT, :OP_SUBREF, :OP_SPARSITY_CAST,
+                          :OP_PROJECT, :OP_DENSIFY, :OP_SPARSIFY)
 
 "Operations that `smoothed` keeps, and that would move their switch on a soft operand."
 const KEPT_SWITCHES = (:OP_EQ, :OP_NE, :OP_FLOOR, :OP_CEIL, :OP_FMOD, :OP_REMAINDER, :OP_LOW,
@@ -387,7 +388,7 @@ function smooth_call(node::MX, flags::Vector{UInt8}, width::MX, s::Smoothing; ar
         info = casadi.info(callee)
         h, changed, results = smoothed_callee(info["f"]::casadi.Function, flags, s)
         count = Int(info["n"])
-        changed ? (as_list(casadi.call(casadi.map(h, count), [arguments; casadi.repmat(width, 1, count)], false, false)), results) : (nothing, results)
+        changed ? (as_list(casadi.call(casadi.map(h, count), MX[arguments..., casadi.repmat(width, 1, count)], false, false)), results) : (nothing, results)
     elseif class == "Switch"
         @requires !soft(flags[1]) "smoothed: the index of a switch (\"$(casadi.name(callee))\") is a smoothed value, so the switch would move"
         selected(flags[1]) && push!(s.kept, :Switch)

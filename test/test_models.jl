@@ -19,6 +19,8 @@ solve(problem) = SciMLBase.solve(problem, Rodas5P(); abstol = 1e-10, reltol = 1e
     # A vector symbol gives the vector of the derivatives of its elements.
     q = SX.sym("q", 2)
     @test names_of(casadi.vertsplit(D(q))) == ["dq_0", "dq_1"]
+    # The structural zeros of a sparse matrix of symbols have the derivative zero.
+    @test casadi.is_equal(casadi.densify(D(casadi.diag(q))), casadi.densify(casadi.diag(D(q))), 1)
 end
 
 @testset "a second-order equation becomes two states" begin

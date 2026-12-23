@@ -114,8 +114,16 @@ end
 Base.isnan(a::Traced) = !(a <= Inf)
 Base.isinf(a::Traced) = abs(a) == Inf
 Base.isfinite(a::Traced) = abs(a) < Inf
-Base.clamp(x::Traced{S}, lo::Real, hi::Real) where {S<:Symbolic} =
-    Traced{S}(julia_clamp(x.value, convert(Traced{S}, lo).value, convert(Traced{S}, hi).value))
+# One method for each set of traced arguments, because fewer methods are ambiguous.
+for (X, L, H) in Iterators.product((:Traced, :Real), (:Traced, :Real), (:Traced, :Real))
+    X === L === H === :Real || @eval Base.clamp(x::$X, lo::$L, hi::$H) = traced_clamp(x, lo, hi)
+end
+traced_type(a::Traced, _...) = typeof(a)
+traced_type(::Real, others...) = traced_type(others...)
+function traced_clamp(x::Real, lo::Real, hi::Real)
+    T = traced_type(x, lo, hi)
+    T(julia_clamp(convert(T, x).value, convert(T, lo).value, convert(T, hi).value))
+end
 # A condition joins a plain `Bool`, as `(x > 0) & true` in generic code.
 for f in (:&, :|)
     @eval Base.$f(a::Traced{S}, b::Real) where {S<:Symbolic} = $f(a, convert(Traced{S}, b))

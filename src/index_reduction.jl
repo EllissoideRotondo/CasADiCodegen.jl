@@ -287,13 +287,15 @@ end
 
 Return a scalar symbol for each element of the column of symbols `v`. The elements of an MX
 vector symbol are not symbols, so they get new ones, named as the elements of an SX vector
-symbol (`name_0`, `name_1`, ...), and `fresh` is true.
+symbol (`name_0`, `name_1`, ...), and `fresh` is true. A scalar symbol in `v` stays.
 """
 function scalar_symbols(v::casadi.MX)
     parts = casadi.vertsplit(v)
     all(casadi.is_symbolic, parts) && return (parts, false)
-    base = casadi.name(v)
-    ([casadi.MX.sym("$(base)_$(k - 1)") for k in 1:size(v, 1)], true)
+    elements(s) = casadi.numel(s) == 1 ? [s] : [casadi.MX.sym("$(casadi.name(s))_$(k - 1)") for k in 1:casadi.numel(s)]
+    symbols = reduce(vcat, map(elements, casadi.primitives(v)))
+    @ensures length(symbols) == size(v, 1) "reduce_index: the symbols of \"z\" do not have its number of elements"
+    (symbols, true)
 end
 scalar_symbols(v::casadi.SX) = (casadi.vertsplit(v), false)
 

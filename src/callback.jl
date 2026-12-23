@@ -146,7 +146,8 @@ with no CasADi in between.
 # Arguments
 - `f`: a function that takes one array per size in `sizes_in`. It returns one array, or a
   tuple with one array per size in `sizes_out`. A result can be any array with the right
-  number of elements, for example a static array.
+  number of elements, for example a static array. Neither `f` nor its Jacobian may change
+  its arguments: they can be views of values that the generated code reads later.
 - `name`: the name of the CasADi function, a valid identifier.
 - `sizes_in`, `sizes_out`: tuples with one size per argument and per result. A size is an
   integer `n` or a tuple `(n,)` for a vector, which `f` receives as a `Vector`, or a

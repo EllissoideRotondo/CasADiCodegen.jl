@@ -420,3 +420,27 @@ end
 @testset "the CasADi version is the one whose internals the package reads" begin
     @test CasADiCodegen.casadi.CasadiMeta.version() == CasADiCodegen.CASADI_VERSION
 end
+
+@testset "linearization refuses functions whose derivatives are disabled" begin
+    x, z, u, p = MX.sym("x", 2), MX.sym("z"), MX.sym("u"), MX.sym("p")
+    marked(arguments, flags) = CasadiFunction("marked", arguments, [vcat(x[2], -p * x[1] + u)], Dict("is_diff_in" => flags))
+    output(arguments) = CasadiFunction("h", arguments, [x[1]])
+    lin(flags) = CasADiCodegen.linearization_function(marked([x, u, p], flags), output([x, u, p]))
+    @test_throws "derivatives by x" lin([false, true, true])
+    @test_throws "derivatives by u" lin([true, false, true])
+    @test casadi_eval(lin([true, true, false]), [1.0, 2.0], 0.0, 4.0)[1] == [0, -4, 1, 0]    # no derivative by p is taken
+    g = CasadiFunction("g", [x, z, u, p], [z - x[1]], Dict("is_diff_in" => [true, false, true, true]))
+    @test_throws "derivatives by z" CasADiCodegen.linearization_function(marked([x, z, u, p], trues(4)), g, output([x, z, u, p]))
+end
+
+@testset "reduce_index takes algebraic states joined from vectors and scalars" begin
+    q, v = MX.sym("q", 2), MX.sym("v", 2)
+    reduced(z) = CasADiCodegen.reduce_index(Dict("x" => vcat(q, v), "z" => z, "ode" => vcat(v, z[1] * q - [0, 9.81]),
+                                                 "alg" => vcat(q[1]^2 + q[2]^2 - 1, z[2] - q[1], z[3] - z[2])))
+    function residual(z)
+        dae = reduced(z).dae
+        f = CasadiFunction("f", [dae["x"], dae["z"]], [vcat(dae["ode"], dae["alg"])])
+        casadi_eval(f, 0.1 .* (1:size(dae["x"], 1)), 0.3 .* (1:size(dae["z"], 1)))[1]
+    end
+    @test residual(vcat(MX.sym("a", 2), MX.sym("b"))) == residual(MX.sym("z", 3))
+end

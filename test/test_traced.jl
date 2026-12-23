@@ -279,3 +279,11 @@ end
         @test slope ≈ ForwardDiff.derivative.([SpecialFunctions.erf, SpecialFunctions.erfc, z -> SpecialFunctions.erfinv(z / 2)], v) rtol = 1e-10
     end
 end
+
+@testset "$S: clamp with a traced bound" for S in (SX, MX)
+    b = S.sym("b")
+    traced_bound = only(CasADiCodegen.traced(b))
+    f = CasadiFunction("f", [b], [vcat((e.value for e in (clamp(0.5, 0, traced_bound), clamp(0.5, traced_bound, 2), clamp(3, traced_bound, 2 * traced_bound)))...)])
+    @test casadi_eval(f, 0.2)[1] == [0.2, 0.5, 0.4]
+    @test casadi_eval(f, 1.0)[1] == [0.5, 1.0, 2.0]
+end

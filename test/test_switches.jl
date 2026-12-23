@@ -343,3 +343,15 @@ end
     @test requested(-1.5e308, -1.0e308) ≈ [-1.0e308, -1.25e308, -1.375e308]
     @test requested(1.0, nextfloat(1.0)) == [nextfloat(1.0)]
 end
+
+@testset "smoothed of a mapped function and of conditions with structural zeros" begin
+    x, w, Y = MX.sym("x", 3), MX.sym("w"), MX.sym("Y", 3, 2)
+    f = CasadiFunction("f", [x], [casadi.if_else(x[1] > x[2], x, 2x)])
+    points = [0.4 -0.3; 0.1 0.2; 5.0 7.0]
+    smooth = evaluated([Y, w], [smoothed(casadi.map(f, 2)(Y), w)], points, 1e-3)
+    @test reshape(smooth, 3, 2) ≈ points .* [1 2] rtol = 1e-14
+    # CasADi projects the condition to the pattern of the sparse operand.
+    s = MX.sym("s", casadi.triplet(casadi.Sparsity, 2, 2, [0, 1], [0, 1]))
+    values = [0.2 0; 0 0.9]
+    @test evaluated([s, w], [casadi.densify(smoothed(casadi.if_else(s < 0.5, s, 2s), w))], values, 1e-3) ≈ [0.2, 0, 0, 1.8] rtol = 1e-14
+end
