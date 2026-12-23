@@ -184,10 +184,10 @@ function whole_statements(alg::StagedAlgorithm, ref; load = (i, k) -> :(arg[$i][
         y = Symbol(:y, s)
         # The call is not a part of the code that runs without bounds checks.
         push!(statements, :($y = $(ref(:Helpers, :checked))($(sites[call.f]), $(arguments...))))
-        returned = cumsum(call.nnz_out .> 0)
+        positions, returned = returned_positions(call)
         for (position, o) in enumerate(stage.results)
             n, value = call.nnz_out[o], Symbol(y, :_, o)
-            push!(statements, :($value = $(returned[end] == 1 ? :($y isa Tuple ? $y[1] : $y) : :($y[$(returned[o])]))))
+            push!(statements, :($value = $(returned == 1 ? :($y isa Tuple ? $y[1] : $y) : :($y[$(positions[o])]))))
             push!(statements, :(length($value) == $n || throw(DimensionMismatch(
                 string($("Julia function \"$(call.name)\": result $o needs $n elements, got "), length($value))))))
             locals = Any[Symbol(:c, s, :_, o, :_, k) for k in 1:n]

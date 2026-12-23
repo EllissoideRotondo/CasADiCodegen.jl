@@ -52,6 +52,14 @@ end
     @test CasADiCodegen.Codegen.directional(g, :pushforward) === forward && collect(keys(g.derivatives)) == [:pushforward]
 end
 
+@testset "options that change what build_function returns are refused" begin
+    x = SX.sym("x", 2)
+    f = CasADiCodegen.Function("twice", [x], [2 * x])
+    @test_throws ArgumentError CasADiCodegen.differentiable(f; nonzeros = true)
+    @test_throws ArgumentError CasADiCodegen.differentiable(f; expression = Val{true})
+    @test CasADiCodegen.differentiable(f; expression = Val{false}, nonzeros = false)([1.0, 2.0]) == [2.0, 4.0]
+end
+
 @testset "a disabled derivative is refused, not taken as zero" begin
     @testset "$S" for S in (SX, MX)
         x, p = S.sym("x", 2), S.sym("p", 2)

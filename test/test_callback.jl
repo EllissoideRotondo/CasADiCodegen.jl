@@ -226,6 +226,31 @@ end
     @test_throws ArgumentError callback(sin, "shape", ((1, 2, 3),), (1,))
 end
 
+@testset "arguments and results without elements keep their place" begin
+    v, z = MX.sym("v", 2), MX.sym("z", 0)
+    outer(v, z) = (Float64[], [2v[1] * v[2], v[2]])
+    outer1(v, z) = (zeros(0, 2), zeros(0, 0), [2v[2] 2v[1]; 0.0 1.0], zeros(2, 0))
+    @testset "$kind" for (kind, derivative) in (("Julia function", outer1), ("backend", ADTypes.AutoForwardDiff()))
+        c = callback(outer, "outer", (2, 0), ((0, 2), 2); jacobian = derivative)
+        y = c(v, z)[2]
+        f = CasadiFunction("f", [v, z], [y, jacobian(y, v)])
+        expected = ([12.0, 4.0], [8.0 3.0; 0.0 1.0])
+        @test Tuple(casadi_nonzeros(f(casadi.DM([1.5, 4.0]), casadi.DM(0, 1)))) == (expected[1], vec(expected[2]))
+        for options in ((;), (; expand = false), (; force_SA = true))
+            g = build_function(f; expression = Val{false}, options...)[1]
+            @test g([1.5, 4.0], Float64[]) == expected
+        end
+    end
+    # Each function of a chain returns one block per pair, a block without elements too.
+    outer2(v, z) = (zeros(0, 2), zeros(0, 0), zeros(0, 2), zeros(0, 0),
+                    [0.0 2.0; 0.0 0.0; 2.0 0.0; 0.0 0.0], zeros(4, 0), zeros(0, 2), zeros(0, 0))
+    for derivative in ((outer1, outer2), ADTypes.AutoForwardDiff())
+        y = callback(outer, "twice", (2, 0), ((0, 2), 2); jacobian = derivative)(v, z)[2]
+        h = CasadiFunction("h", [v, z], [jacobian(jacobian(y[1], v), v)])
+        @test build_function(h; expression = Val{false})[1]([1.5, 4.0], Float64[]) == [0.0 2.0; 2.0 0.0]
+    end
+end
+
 @testset "a Julia function in a branch runs only when the branch is selected" begin
     runs = Ref(0)
     counted = callback(v -> (runs[] += 1; [v[1]^2, v[2]]), "counted", (2,), (2,))

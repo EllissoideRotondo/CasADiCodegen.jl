@@ -28,7 +28,7 @@ Zygote.jl, then takes the derivatives of `f` from code that CasADi generates.
 
 The result `d` takes one array per input of `f` and returns one array per output, as the
 out-of-place function of [`build_function`](@ref) does. The `options` go to
-`build_function`.
+`build_function`; `nonzeros = true` and `expression = Val{true}` throw an `ArgumentError`.
 
 The rules load with ChainRulesCore.jl. The code of each derivative is generated at its
 first use, which throws an `ArgumentError` if the option `is_diff_in` or `is_diff_out` of `f`
@@ -51,8 +51,11 @@ julia> d([2.0, pi / 2])
  2.0
 ```
 """
-differentiable(f::casadi.Function; options...) =
+function differentiable(f::casadi.Function; options...)
+    @requires !get(options, :nonzeros, false) "differentiable: the function takes and returns arrays, so it does not take nonzeros = true"
+    @requires !expression_flag(get(options, :expression, Val{false})) "differentiable: the function is compiled, so it needs expression = Val{false}"
     Differentiable(f, build_function(f; expression = Val{false}, options...)[1], values(options), Dict{Symbol,Any}(), ReentrantLock())
+end
 
 """
     check_all_differentiable(f)

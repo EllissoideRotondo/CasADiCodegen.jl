@@ -272,16 +272,30 @@ function smooth_scalar(g::casadi.Function, nonzeros::Vector{Vector{SX}}, flags_i
     end
     @ensures all(v -> all(k -> isassigned(v, k), eachindex(v)), out) "smoothed: function \"$(casadi.name(g))\": a nonzero of a result was not written"
     results = [casadi.nnz_out(g, o) == 0 ? SX(casadi.size1_out(g, o), casadi.size2_out(g, o)) : SX(casadi.sparsity_out(g, o), vertcat(out[o+1])) for o in 0:casadi.n_out(g)-1]
-    results, [isempty(f) ? 0x00 : (reduce(|, f) & (SELECTED | SOFT)) | (all(truth, f) ? TRUTH : 0x00) for f in out_flags]
+    results, UInt8[joined_flag(f) for f in out_flags]
 end
+
+"The flag of a result whose parts have the flags `flags`: a TRUTH when each part is one."
+joined_flag(flags) = isempty(flags) ? 0x00 : (reduce(|, flags) & (SELECTED | SOFT)) | (all(truth, flags) ? TRUTH : 0x00)
 
 "The results of the MX function `g` as expressions of its inputs `casadi.mx_in(g)`."
 function defining_outputs(g::casadi.Function)
-    outputs = MX[MX(casadi.size1_out(g, o), casadi.size2_out(g, o)) for o in 0:casadi.n_out(g)-1]
+    # CasADi writes each block of a concatenated result with an instruction of its own, which has the offset of the block.
+    blocks = [Tuple{Int,MX}[] for _ in 1:casadi.n_out(g)]
     for k in 0:casadi.n_instructions(g)-1
-        casadi.instruction_id(g, k) == casadi.OP_OUTPUT && (outputs[casadi.instruction_output(g, k)[1]+1] = casadi.dep(casadi.instruction_MX(g, k), 0))
+        casadi.instruction_id(g, k) == casadi.OP_OUTPUT || continue
+        node = casadi.instruction_MX(g, k)
+        push!(blocks[casadi.instruction_output(g, k)[1]+1], (Int(casadi.info(node)["offset"]), casadi.dep(node, 0)))
     end
-    outputs
+    MX[joined_blocks([last(b) for b in sort(blocks[o+1]; by = first)], casadi.sparsity_out(g, o)) for o in 0:casadi.n_out(g)-1]
+end
+
+"The expression with the sparsity `pattern` whose nonzeros are those of `blocks`, one block after the other."
+function joined_blocks(blocks::Vector{MX}, pattern)
+    isempty(blocks) && return MX(casadi.size1(pattern), casadi.size2(pattern))
+    length(blocks) == 1 && sparsity_tuple(casadi.sparsity(blocks[1])) == sparsity_tuple(pattern) && return blocks[1]
+    @requires sum(casadi.nnz, blocks) == casadi.nnz(pattern) "smoothed: the blocks of a result do not have its nonzeros"
+    MX(pattern, Front.vcat([casadi.sparsity_cast(b, casadi.Sparsity.dense(casadi.nnz(b), 1)) for b in blocks]...))
 end
 
 "`value` with the sparsity pattern of `node`, which a substitution needs."
@@ -304,14 +318,14 @@ function smooth_graph(outputs::Vector{MX}, symbols::Vector{MX}, flags_in::Vector
     # a product with an `if_else_zero` operand into a new node, which would hide that operand
     # from a substitution.
     nodes, replacements, placeholders, operand_nodes, levels = MX[], MX[], MX[], MX[], Int[]
-    out_flags = zeros(UInt8, length(outputs))
+    block_flags = [UInt8[] for _ in outputs]
     for k in 0:casadi.n_instructions(g)-1
         # Loop invariant: each slot written so far holds its flag, and the depth of nesting of the replacements it depends on.
         op = names[casadi.instruction_id(g, k)]
         i, o = casadi.instruction_input(g, k), casadi.instruction_output(g, k)
         node = casadi.instruction_MX(g, k)
         if op === :OP_OUTPUT
-            out_flags[o[1]+1] = get(flags, i[1], 0x00)
+            push!(block_flags[o[1]+1], get(flags, i[1], 0x00))
             continue
         elseif op === :OP_INPUT
             flags[o[1]], depth[o[1]] = flags_in[Int(casadi.info(node)["ind"])+1], 0
@@ -349,6 +363,7 @@ function smooth_graph(outputs::Vector{MX}, symbols::Vector{MX}, flags_in::Vector
             foreach(slot -> slot >= 0 && (flags[slot] = flag; depth[slot] = d), o)
         end
     end
+    out_flags = UInt8[joined_flag(f) for f in block_flags]
     isempty(nodes) && return outputs, out_flags
     # Level by level, the operands get the replacements of the levels below, and then go in
     # place of their symbols. The operand graphs are those of `g`, so each node is found.

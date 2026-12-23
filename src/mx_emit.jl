@@ -327,11 +327,11 @@ function julia_call_statements(em::Emission, ins::MXInstruction, at::Vector{Int}
         length(dims) == 1 ? values : :(reshape($values, $(dims[1]), $(dims[2])))
     end
     copies = Any[]
-    returned = cumsum(call.nnz_out .> 0)     # the function does not return a structural zero
+    positions, returned = returned_positions(call)
     for (o, slot) in enumerate(ins.out)
         n = call.nnz_out[o]
         (slot == 0 || n == 0) && continue
-        value = returned[end] == 1 ? :(y isa Tuple ? y[1] : y) : :(y[$(returned[o])])
+        value = returned == 1 ? :(y isa Tuple ? y[1] : y) : :(y[$(positions[o])])
         push!(copies, :(length($value) == $n || throw(DimensionMismatch(
             string($("Julia function \"$(call.name)\": result $o needs $n elements, got "), length($value))))))
         push!(copies, :(copyto!($(part(writes[slot], n)), $value)))

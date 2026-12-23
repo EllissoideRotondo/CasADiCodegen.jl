@@ -355,3 +355,28 @@ end
     values = [0.2 0; 0 0.9]
     @test evaluated([s, w], [casadi.densify(smoothed(casadi.if_else(s < 0.5, s, 2s), w))], values, 1e-3) ≈ [0.2, 0, 0, 1.8] rtol = 1e-14
 end
+
+# CasADi writes each block of a concatenated result with an instruction of its own.
+@testset "smoothed of an MX function with a concatenated result" begin
+    x, u = MX.sym("x", 2), MX.sym("u", 2)
+    casadi_results(f, args...) = (r = f(map(casadi.DM, args)...); r isa casadi.DM ? [r] : r)
+    value(f, args...) = casadi.nonzeros(casadi.densify(only(casadi_results(smoothed(f), args...))))
+    blocks = CasadiFunction("blocks", [x], [CasADiCodegen.vcat(x[2], -abs(x[1]))])
+    @test value(blocks, [1.0, 3.0], 1e-3) ≈ [3, -1] rtol = 1e-14
+    square = CasadiFunction("square", [x], [reshape(CasADiCodegen.vcat(abs(x), 2x), 2, 2)])
+    @test value(square, [-1.0, 3.0], 1e-3) ≈ [1, 3, -2, 6] rtol = 1e-14
+    row = CasadiFunction("row", [x], [reshape(abs(x), 1, 2)])
+    @test size(only(casadi_results(smoothed(row), [-1.0, 3.0], 1e-3))) == (1, 2)
+    diagonal = CasadiFunction("diagonal", [x], [casadi.diagcat([abs(x[1]), x[2]])])
+    @test value(diagonal, [-1.0, 3.0], 1e-3) ≈ [1, 0, 0, 3] rtol = 1e-14
+    # The caller switches on a block that is not the last one of the callee.
+    partial = CasadiFunction("partial", [x], [CasADiCodegen.vcat(2x[1], MX(2.0))])
+    caller = CasadiFunction("caller", [u], [CasADiCodegen.vcat(abs(partial(u)[1]), blocks(u))])
+    @test value(caller, [-1.0, 3.0], 1e-3) ≈ [2, 3, -1] rtol = 1e-14
+    @test isempty(CasADiCodegen.nonsmooth_operations(smoothed(caller)))
+    s = MX.sym("s")
+    step = CasadiFunction("step", [s, u], [s + abs(u[1]), CasADiCodegen.vcat(abs(s), u[2])])
+    states = casadi_results(smoothed(casadi.mapaccum(step, 3)), [1.0], [-1.0 2 -3; 4 5 6], 1e-3)
+    @test casadi.nonzeros(states[1]) ≈ [2, 4, 7] rtol = 1e-14
+    @test casadi.nonzeros(states[2]) ≈ [1, 4, 2, 5, 4, 6] rtol = 1e-14
+end

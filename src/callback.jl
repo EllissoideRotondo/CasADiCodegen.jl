@@ -11,8 +11,9 @@ The record of a Julia function that `callback` made a CasADi function. The emitt
 its shape is `(n,)` and a matrix when it is `(r, c)`. `f` returns one array, or a tuple
 with one array per result.
 
-A result with `nnz_out` 0 is a structural zero, which `f` does not return: the derivative
-of a function has one for each input that is not an argument.
+A result with `nnz_out` 0 has no values: it is a structural zero, or an array without
+elements. `returned` tells which results `f` returns. It does not return the structural zeros,
+of which the derivative of a function has one for each input that is not an argument.
 """
 struct JuliaCall
     name::String
@@ -22,7 +23,13 @@ struct JuliaCall
     shapes_out::Vector{Tuple{Vararg{Int}}}
     nnz_in::Vector{Int}
     nnz_out::Vector{Int}
+    returned::Vector{Bool}
 end
+JuliaCall(name, f, nargs, shapes_in, shapes_out, nnz_in, nnz_out) =
+    JuliaCall(name, f, nargs, shapes_in, shapes_out, nnz_in, nnz_out, nnz_out .> 0)
+
+"The position of each result of `call` among those that its Julia function returns, and their number."
+returned_positions(call::JuliaCall) = cumsum(call.returned), count(call.returned)
 
 "A callback that has a record: `call` is the record and `evaluate` takes every argument."
 abstract type RecordedCallback <: casadi.Callback end
@@ -62,9 +69,9 @@ function casadi.eval_(cb::RecordedCallback, arg)
     # An input that is a structural zero has no values to shape; no function reads it.
     y = results(cb.evaluate((n == 0 ? Float64[] : shaped(casadi.nonzeros(a), dims)
                              for (a, dims, n) in zip(arg, call.shapes_in, call.nnz_in))...))
-    returned = 0        # the function returns the results that are not structural zeros
-    map(call.shapes_out, call.nnz_out) do dims, n
-        n == 0 ? casadi.DM(pattern(dims, 0)) : casadi.DM(dense(dims), casadi.DM(Vector{Float64}(vec(y[returned += 1]))))
+    positions, _ = returned_positions(call)
+    map(call.shapes_out, call.nnz_out, positions) do dims, n, position
+        n == 0 ? casadi.DM(pattern(dims, 0)) : casadi.DM(dense(dims), casadi.DM(Vector{Float64}(vec(y[position]))))
     end
 end
 
@@ -78,9 +85,10 @@ function casadi.get_jacobian(cb::JuliaCallback, name, names_in, names_out, optio
     pairs = [(o, i) for o in eachindex(call.shapes_out) for i in eachindex(call.shapes_in)]
     shapes = Tuple{Vararg{Int}}[(prod(call.shapes_out[o]), prod(call.shapes_in[i])) for (o, i) in pairs]
     nnz_out = [call.nnz_out[o] > 0 && i <= call.nargs ? prod(dims) : 0 for ((o, i), dims) in zip(pairs, shapes)]
+    returned = [call.returned[o] && i <= call.nargs for (o, i) in pairs]
     f, next = cb.derivative
     julia_function(f, String(name), call.nargs, vcat(call.shapes_in, call.shapes_out), shapes, next;
-                   nnz_in = vcat(call.nnz_in, call.nnz_out), nnz_out)
+                   nnz_in = vcat(call.nnz_in, call.nnz_out), nnz_out, returned)
 end
 
 """
@@ -97,7 +105,7 @@ function derivative_function(chain::Tuple, call::JuliaCall)
     (first(chain), length(chain) == 1 ? nothing : Base.tail(chain))
 end
 derivative_function(backend, call::JuliaCall) =
-    (backend_jacobian(call.f, backend, call.shapes_in[1:call.nargs], filter(>(0), call.nnz_out)), backend)
+    (backend_jacobian(call.f, backend, call.shapes_in[1:call.nargs], map(prod, call.shapes_out[call.returned])), backend)
 
 """
     backend_jacobian(f, backend, shapes_in, sizes_out) -> Julia function
@@ -114,11 +122,12 @@ backend_jacobian(f, backend, shapes_in, sizes_out) =
                         "backend; load DifferentiationInterface, or give a Julia function"))
 
 # Make the CasADi function and record it. `f` takes the first `nargs`
-# arguments and returns the results whose `nnz_out` is not 0.
+# arguments and returns the results that `returned` selects.
 function julia_function(f, name::String, nargs::Int, shapes_in, shapes_out, jacobian;
-                        nnz_in = map(prod, shapes_in), nnz_out = map(prod, shapes_out), options...)
+                        nnz_in = map(prod, shapes_in), nnz_out = map(prod, shapes_out),
+                        returned = fill(true, length(shapes_out)), options...)
     @requires Base.isidentifier(name) "\"$name\" is not a valid function name"
-    call = JuliaCall(name, f, nargs, shapes_in, shapes_out, nnz_in, nnz_out)
+    call = JuliaCall(name, f, nargs, shapes_in, shapes_out, nnz_in, nnz_out, returned)
     evaluate = (arguments...) -> f(arguments[1:nargs]...)
     recorded_function(JuliaCallback(call, evaluate, derivative_function(jacobian, call)); options...)
 end
