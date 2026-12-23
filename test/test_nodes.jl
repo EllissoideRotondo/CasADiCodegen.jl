@@ -233,6 +233,18 @@ const TABLE_GRID = [[0.0, 1.0, 2.0, 3.5, 5.0], [0.0, 1.0, 2.0, 4.0]]
 const TABLE_POINTS = [[0.3, 0.7], [1.0, 2.0], [4.99, 3.9], [-1.0, 5.0], [6.0, -2.0], [2.0, 1.0], [0.0, 0.0], [5.0, 4.0], [3.5, 2.0], [2.7, 3.1]]
 
 @testset "interpolant functions" begin
+    # Regression: a dual number at the end of the grid gave zero, and one at a knot the place of its partials.
+    @testset "dual numbers at the knots, $kind" for kind in ("linear", "bspline")
+        s = MX.sym("s")
+        square = casadi.interpolant("square", kind, [collect(0.0:5.0)], collect(0.0:5.0) .^ 2)
+        f = CasADiCodegen.Function("f", [s], [square(s), casadi.jacobian(square(s), s)])
+        g = native(f)
+        for at in 0.0:5.0, seed in (1.0, -1.0)
+            y = g([zeros(ForwardDiff.Dual{Nothing,Float64,1}, 1) for _ in 1:2], ([ForwardDiff.Dual(at, seed)],))[1][1]
+            value, slope = mx_casadi(f, [[at]])
+            @test agree([ForwardDiff.value(y), ForwardDiff.partials(y, 1)], [value[1], seed * slope[1]]; rtol = 1e-10)
+        end
+    end
     x, c = MX.sym("x", 2), MX.sym("c", 40)
     values = [sin(0.9k) + 0.2k for k in 1:20]
     coefficients = [cos(0.4k) + 0.1k for k in 1:40]

@@ -95,16 +95,19 @@ end
     values_by_name(kind, given, n, index) -> Vector{Float64}
 
 Return the vector of `n` values of `given`: a vector as it is, or pairs of a name and a value,
-which `index(name)` places, and which must give a value to each element.
+which `index(name)` places, and which must give one value to each element.
 """
 values_by_name(kind, given::AbstractVector{<:Real}, n, index) = (@requires length(given) == n "BifurcationProblem: $kind has $(length(given)) values for $n elements"; collect(float.(given)))
 function values_by_name(kind, given, n, index)
     @requires all(pair -> pair isa Pair, given) "BifurcationProblem: $kind must be a vector of values or of pairs `name => value`"
-    values = fill(NaN, n)
+    values, seen = fill(NaN, n), falses(n)
     for (name, value) in given
-        values[index(name)] = value
+        place = index(name)
+        @requires !seen[place] "BifurcationProblem: $kind gives two values to the element $place"
+        seen[place] = true
+        values[place] = value
     end
-    @requires !any(isnan, values) "BifurcationProblem: $kind gives no value to the elements $(findall(isnan, values))"
+    @requires all(seen) "BifurcationProblem: $kind gives no value to the elements $(findall(!, seen))"
     values
 end
 

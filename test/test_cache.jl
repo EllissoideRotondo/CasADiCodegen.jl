@@ -3,6 +3,7 @@
 # `Base.invokelatest`, as running code must.
 include("ode_helpers.jl")
 import LinearAlgebra
+using OrdinaryDiffEqRosenbrock: Rodas5P
 using SimpleNonlinearSolve: SimpleNewtonRaphson
 using StaticArrays: SVector, SMatrix
 
@@ -153,6 +154,16 @@ end
     Base.include_string(src, text)
     # CasADi, which calls the integrators and the rootfinder as Julia functions, is the oracle.
     @test closeto(written_nonzeros(src, (:Mixed, :mixed_nonzeros!), g, ([1.0, 0.2],)), casadi_eval(g, [1.0, 0.2]), 1e-9)
+end
+
+# Regression: the values of an enumeration in the algorithm and the options that are other integers were refused.
+@testset "an algorithm with enumeration values in a written module" begin
+    y, y0 = SX.sym("y"), MX.sym("y0")
+    decay = integrator("WD", Rodas5P(), Dict("x" => y, "ode" => -y), 0.0, 1.0; TIGHT..., maxiters = Int32(10^6))
+    text = sprint(io -> generate_julia(CasADiCodegen.Function("f", [y0], [decay(y0)]), io; module_name = :Stiff, name = :run!))
+    src = Module()
+    Base.include_string(src, text)
+    @test Base.invokelatest(() -> src.Stiff.run_nonzeros!([[0.0]], ([2.0],)))[1] ≈ [2 * exp(-1.0)] rtol = 1e-8
 end
 
 @testset "what a written module cannot hold" begin

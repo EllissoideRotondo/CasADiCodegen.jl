@@ -155,7 +155,7 @@ end
 
 Return the expression that gives `value` again in a source file. A value can be:
 
-- a number, a text, a symbol, a type, a module or a named function;
+- a number, a value of an enumeration, a text, a symbol, a type, a module or a named function;
 - a tuple, a named tuple or a vector of such values, or a `Dict` of such keys and values,
   as the options of a solver;
 - an object with a definition (see `source`);
@@ -176,6 +176,10 @@ function value_source(writer::SourceWriter, value)
                                   (Expr(:call, :(=>), value_source(writer, k), value_source(writer, x)) for (k, x) in sort!(collect(value); by = repr ∘ first))...)
     (value isa Emitted || writable(value)) && return source(writer, value)
     T = typeof(value)
+    # Another number of the language, such as an `Int32`, through its type.
+    value isa Union{Integer,Base.IEEEFloat} && isprimitivetype(T) && return Expr(:call, type_source(writer, T), value isa Integer ? Int128(value) : Float64(value))
+    value isa Base.Enum && return Expr(:call, type_source(writer, T), Int(Integer(value)))
+    value isa Char && return value
     @requires isstructtype(T) && !ismutabletype(T) "a source file cannot hold the value $(repr(value)) of the type $T"
     fields = (:(QuoteNode($(value_source(writer, getfield(value, k))))) for k in 1:fieldcount(T))
     :(eval(Expr(:new, $(type_source(writer, T)), $(fields...))))

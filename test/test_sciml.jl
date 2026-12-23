@@ -453,6 +453,22 @@ const AUTO = (; specialize = SciMLBase.AutoSpecialize)
         finals, sums = ball_reference([1.5, 2.0], 0.8, [9.81, 5.0, 12.0], [0.6, 1.4, 2.5])
         @test reduce(vcat, solution.u) ≈ vec([reshape(finals, 2, 3); sums']) rtol = 1e-9
     end
+    # Regression: a rebound shorter than one step of the solver was missed, and the ball fell through the ground.
+    @testset "a rebound shorter than a step" begin
+        s, c = MX.sym("s", 3), MX.sym("c")
+        leave = CC.Function("transition", Dict("x" => s, "p" => c, "post_x" => vcat(s[1], casadi.if_else(s[3] < 0.5, c, 4.0), s[3] + 1)),
+                            CC.event_in(), CC.event_out())
+        dae = Dict("x" => s, "p" => c, "ode" => vcat(s[2], MX(-9.81), MX(0)), "zero" => s[1])
+        ball = CC.integrator("ball", "cvodes", dae, 0.0, 1.0, Dict("transition" => leave))
+        ended(start, speed) = SciMLBase.solve(SciMLBase.ODEProblem(ball, start, [speed]; AUTO...), Vern9(); abstol = 1e-12, reltol = 1e-12).u[end]
+        up(t, speed) = [speed * t - 9.81 * t^2 / 2, speed - 9.81 * t]
+        for speed in (0.5, 0.05, 0.005)
+            second = sqrt(2 / 9.81) + 2 * speed / 9.81
+            @test ended([1.0, 0.0, 0.0], speed) ≈ [up(1 - second, 4.0); 2] rtol = 1e-7
+        end
+        # From the ground with the speed 0.01: one contact, then the speed 4.95.
+        @test ended([0.0, 0.01, 0.0], 4.95) ≈ [up(1 - 2 * 0.01 / 9.81, 4.95); 1] rtol = 1e-7
+    end
     @test_throws "is not an integrator of CasADi" SciMLBase.ODEProblem(CasADiCodegen.Function("f", [x], [2x]), [0.4, -0.3])
 end
 
@@ -840,7 +856,7 @@ end
     # The initialization differentiates the algebraic equations and the conditions by the state and the solved parameters.
     start(f, c; options...) = SciMLBase.ODEFunction(f; jac = false, paramjac = false, initialization = c, options...)
     mass_matrix = [1.0 0.0; 0.0 0.0]
-    condition = marked(x[1] - 1, "is_diff_in", [true, false, true])
+    condition = marked(x[1] - p[1], "is_diff_in", [true, false, true])
     @test_throws "the initialization" start(fixed_state, condition; mass_matrix)
     @test_throws "the parameters" start(plain, condition; mass_matrix, solved_parameters = [1])
     @test start(fixed_parameters, condition; mass_matrix).initialization_data !== nothing

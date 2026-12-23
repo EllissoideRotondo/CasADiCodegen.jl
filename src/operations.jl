@@ -74,25 +74,31 @@ common_type(a) = isempty(a) ? eltype(a) : foldl((T, x) -> promote_type(T, floati
     # Its arguments have concrete types, so that the count is not boxed and a call of
     # generated code needs no GC frame for this error path.
     :shape_error => "@noinline shape_error(message::String, count::Int) = throw(ArgumentError(string(message, count)))",
+    # The value of a number without its derivatives: a dual number has the fields `value` and
+    # `partials`, and comes nested for higher derivatives. The comparisons of generated code use
+    # it, because those of ForwardDiff.jl also compare the partials of numbers with equal values,
+    # which selects another branch at a boundary.
+    :primal => "@inline primal(x::T) where {T} = hasfield(T, :value) && hasfield(T, :partials) ? primal(getfield(x, :value)) : x",
     # The place of `x` in the rising grid `w[grid+1:grid+n]`, from zero, as the CasADi routine `casadi_low`:
     # mode 0 searches from the start, mode 1 computes the place in a grid with equal steps, and mode 2
     # halves the range. In mode 1 the place of a value that is no number, or too large for a whole
     # number, follows the conversion of C on the processor: the smallest whole number on x86, so
     # the place 0; on ARM, 0 for NaN and the nearest whole number otherwise.
     :low => """
-function low(w, grid, n, x, mode)
+function low(w, grid, n, y, mode)
+    x = primal(y)
     if mode == 1
-        first = w[grid+1]
-        v = (x - first) * (n - 1) / (w[grid+n] - first)
+        first = primal(w[grid+1])
+        v = (x - first) * (n - 1) / (primal(w[grid+n]) - first)
         -2.0^63 <= v < 2.0^63 && return clamp(trunc(Int, v)::Int, 0, n - 2)
         return Sys.ARCH === :aarch64 && v > 0 ? n - 2 : 0
     elseif mode == 2
-        (n < 2 || x < w[grid+2]) && return 0
-        x > w[grid+n] && return n - 2
+        (n < 2 || x < primal(w[grid+2])) && return 0
+        x > primal(w[grid+n]) && return n - 2
         start, stop = 0, n - 1
         while true
             pivot = (stop + start) ÷ 2
-            if x < w[grid+pivot+1]
+            if x < primal(w[grid+pivot+1])
                 pivot == stop && return pivot
                 stop = pivot
             else
@@ -102,7 +108,7 @@ function low(w, grid, n, x, mode)
         end
     end
     i = 0
-    while i < n - 2 && !(x < w[grid+i+2])
+    while i < n - 2 && !(x < primal(w[grid+i+2]))
         i += 1
     end
     i
@@ -245,7 +251,7 @@ end""",
     :find => """
 function find(w, at, n, t, base, last)
     @inbounds for i in 1:n
-        w[at+i] == 0 || return t[base+i]
+        primal(w[at+i]) == 0 || return t[base+i]
     end
     last
 end""",
@@ -267,14 +273,15 @@ function bspline!(w, k, kb, t, tb, c, cb, x, out, s)
         for i in 1:2*degree+1
             w[b+i] = zero(eltype(w))
         end
-        if xd >= k[knots+1] && xd <= k[knots+nk]
-            if xd == k[knots+2]
+        at = primal(xd)
+        if at >= k[knots+1] && at <= k[knots+nk]
+            if at == k[knots+2]
                 for i in 1:degree+1
                     w[b+i] = one(eltype(w))
                 end
-            elseif xd == k[knots+nk]
+            elseif at == k[knots+nk]
                 w[b+degree+1] = one(eltype(w))
-            elseif degree > 0 && k[knots+place+degree+1] == xd && k[knots+place+degree] < xd
+            elseif degree > 0 && k[knots+place+degree+1] == at && k[knots+place+degree] < at
                 # As in CasADi, the basis left of a knot applies only when the knot before it is
                 # smaller. A constant spline takes the span on the right: there, CasADi reads the
                 # knot before the first one, or writes before its work space.
@@ -736,7 +743,7 @@ end""",
 Helpers that each helper calls. A module written by `generate_julia` must hold
 them too.
 """
-const HELPER_NEEDS = Dict{Symbol,Vector{Symbol}}(Symbol("bspline!") => [:low], Symbol("convexify!") => [:workspace])
+const HELPER_NEEDS = Dict{Symbol,Vector{Symbol}}(Symbol("bspline!") => [:low, :primal], :low => [:primal], :find => [:primal], Symbol("convexify!") => [:workspace])
 
 # The method of `stored` for a sparse matrix, which gives its stored values after a
 # check of its pattern. The full check, O(nnz), runs when the index vectors of the
@@ -777,7 +784,8 @@ end
 # :Helpers). Functions of Base are written directly.
 base(name) = (ref, operands...) -> Expr(:call, name, operands...)
 from(owner, name) = (ref, operands...) -> Expr(:call, ref(owner, name), operands...)
-logical(test) = (ref, operands...) -> :(ifelse($(test(operands...)), 1.0, 0.0))
+value_of(ref, a) = a isa Real ? a : Expr(:call, ref(:Helpers, :primal), a)
+logical(test) = (ref, operands...) -> :(ifelse($(test((value_of(ref, a) for a in operands)...)), 1.0, 0.0))
 
 """
     OPERATIONS
@@ -786,7 +794,8 @@ Operation table: CasADi scalar operation name => `(arity, build)`.
 `build(ref, a[, b])` returns the expression for the operands `a` and `b`.
 
 Operations that leave their domain give NaN, as in the C library; NaNMath.jl
-supplies those functions. Logical operations give 1.0 or 0.0.
+supplies those functions. Logical operations give 1.0 or 0.0. They compare the values of
+dual numbers without the partials, so that a dual number takes the branch of its value.
 """
 const OPERATIONS = Dict{Symbol,@NamedTuple{arity::Int, build::Function}}(
     op => (; arity, build) for (op, arity, build) in (
@@ -822,7 +831,7 @@ const OPERATIONS = Dict{Symbol,@NamedTuple{arity::Int, build::Function}}(
         (:OP_FABS, 1, base(:abs)),
         (:OP_SIGN, 1, base(:sign)),
         (:OP_COPYSIGN, 2, base(:copysign)),
-        (:OP_IF_ELSE_ZERO, 2, (ref, a, b) -> :(ifelse($a != 0, $b, zero($b)))),
+        (:OP_IF_ELSE_ZERO, 2, (ref, a, b) -> :(ifelse($(value_of(ref, a)) != 0, $b, zero($b)))),
         (:OP_ERF, 1, from(:SpecialFunctions, :erf)),
         (:OP_FMIN, 2, from(:Helpers, :fmin)),
         (:OP_FMAX, 2, from(:Helpers, :fmax)),

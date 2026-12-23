@@ -64,6 +64,7 @@ end
     t = SX.sym("t")
     @test_throws "does not depend on the time" BK.BifurcationProblem(CasadiFunction("forced", [x, μ, t], [μ * x - t]), [0.0], [0.0], 1)
     @test_throws "no value to the elements [2]" BK.BifurcationProblem(pitchfork, [:x => 1.0], [-1.0, 1.0], :μ)
+    @test_throws "two values to the element 1" BK.BifurcationProblem(pitchfork, [:x => 1.0, :y => 0.0, :x => 2.0], [-1.0, 1.0], :μ)
     @test_throws "not a parameter" BK.BifurcationProblem(pitchfork, [1.0, 0.5], [-1.0, 1.0], :x)
     v, ν = MX.sym("v"), MX.sym("ν")
     marked(flags) = CasadiFunction("marked", [v, ν], [ν * v - v^3], Dict("is_diff_in" => flags))

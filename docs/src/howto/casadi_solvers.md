@@ -94,7 +94,8 @@ the package generates code for them.
 A CasADi integrator with event functions in `"zero"` and the option `"transition"` is
 replaced by the solver of `ode`, or `dae` for algebraic states, and with `rk` or
 `collocation` by an override. Events follow the rules of CasADi, with an error after more
-than `max_events` events (20 by default), and an event at an output time is applied there
+than `max_events` events (20 by default) or when the events follow each other too fast for
+the steps of the solver, and an event at an output time is applied there
 (see [Where results differ from CasADi](@ref)).
 
 For a ball that bounces with the restitution `e`:

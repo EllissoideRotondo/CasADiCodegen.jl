@@ -82,9 +82,10 @@ function restart!(integrator, u0, options; t0, tf)
     dt = get(options, :dt, zero(integrator.dt))
     haskey(options, :dtmax) || (integrator.opts.dtmax = tf - t0)
     SciMLBase.set_proposed_dt!(integrator, dt)
-    # With no step in the options, the proposed step is zero, and `reinit!` finds the automatic one.
-    SciMLBase.reinit!(integrator, u0; t0, tf)
     iszero(dt) || (integrator.dt = integrator.tdir * abs(dt))
+    # With no step in the options, the proposed step is zero, and `reinit!` finds the automatic one. A callback can
+    # shorten the step as it starts, so nothing changes the step after this call.
+    SciMLBase.reinit!(integrator, u0; t0, tf)
     integrator
 end
 
@@ -448,14 +449,26 @@ element(s::EventSolver, state, u, t) = s.width == 1 ? s.zero(u, t, state.integra
     run!(state, s::EventSolver, t0, tf, previous = 0) -> Bool
 
 Integrate from `t0` toward `tf`: true when an event ended the run, false when the run
-reached `tf`. `previous` is the place of the event at `t0`, or 0 (see `near_surface!`). Throws an error for any other end of the run, such as `maxiters`.
+reached `tf`. `previous` is the place of the event at `t0`, or 0 (see `near_surface!`).
+Throws an error for any other end of the run, such as `maxiters`, and when the solver missed
+an event soon after `t0` (see `leave_surface!`).
 """
 function run!(state, s::EventSolver, t0, tf, previous::Int = 0)
-    integrator = state.integrator
+    integrator, near = state.integrator, state.near
     state.start[] = t0
     restart!(integrator, integrator.sol.prob.u0, s.options; t0, tf)
-    near_surface!(state.near, s, integrator, previous)
-    SciMLBase.solve!(integrator)
+    # An element that leaves its surface can come back at once, and that second change of its sign is an event.
+    returns(j) = j > s.width - s.switching ? near[j] == 1 : near[j] != 0 && s.direction != near[j]
+    near_surface!(near, s.zero.zero, s.rhs, integrator, j -> true; far = true)
+    any(returns, eachindex(near)) && short_step!(integrator, integrator.dt)
+    near_surface!(near, s.zero.zero, s.rhs, integrator, j -> j == previous && j <= s.width - s.switching)
+    # The return code after a step is `Success` when the run can continue.
+    continues() = integrator.sol.retcode in (SciMLBase.ReturnCode.Default, SciMLBase.ReturnCode.Success)
+    while any(!iszero, near) && continues() && integrator.tdir * integrator.t < integrator.tdir * tf
+        SciMLBase.step!(integrator)
+        continues() && leave_surface!(near, s.name, s.zero.zero, s.rhs, integrator, returns)
+    end
+    continues() && SciMLBase.solve!(integrator)
     code = integrator.sol.retcode
     code == SciMLBase.ReturnCode.Terminated && return true
     code == SciMLBase.ReturnCode.Success && return false
@@ -495,7 +508,11 @@ function (a::Stop)(integrator, crossings)
     # The first change of sign of an element that starts on its surface is that zero at the start.
     foreach(j -> crossings[j] != 0 && (a.near[j] = 0), eachindex(crossings))
     # A change in the other direction, or at the start, leaves the state and its derivative as they are.
-    (i === nothing || at_start(a, integrator)) && return SciMLBase.derivative_discontinuity!(integrator, false)
+    if i === nothing || at_start(a, integrator)
+        # The element can come back through zero at once.
+        short_step!(integrator, SciMLBase.get_proposed_dt(integrator))
+        return SciMLBase.derivative_discontinuity!(integrator, false)
+    end
     a.place[] = i
     SciMLBase.terminate!(integrator)
 end
@@ -527,41 +544,109 @@ end
 const NEAR_TOLERANCES = 100
 
 """
-    near_surface!(near, s::EventSolver, integrator, previous) -> near
+    surface_motion(zero, rhs, integrator, k) -> (g, rate)
 
-At the start of a run of `integrator` from the event of the element `previous` of the event
-function, set `near[previous]` to the direction, +1 or -1, of the change of sign of that
-element that is the same event, and the other elements of `near` to 0. That element is on
-its surface when it is within `NEAR_TOLERANCES` times the change that the tolerances of the
-solver allow in the state, and the flow moves it to zero or across it. The arc integrator
-that gives the state at the event and the search that found it differ by about the
-tolerances, so the next search can start on the near side of the surface. A switch, and a
-`previous` of 0, the start of the first search, set no direction.
+Return the `k` elements of the event function `zero!((e,), (u, p, (t,)))` at the state of
+`integrator`, and their rates in the direction of the integration.
 """
-function near_surface!(near::Vector{Int}, s::EventSolver, integrator, previous::Int)
-    @requires length(near) == s.width && 0 <= previous <= s.width "near_surface!: one direction per element of the event function"
-    fill!(near, 0)
-    j = previous
-    (j == 0 || j > s.width - s.switching) && return near
+function surface_motion(zero, rhs, integrator, k::Int)
     u, q, t = integrator.u, integrator.p, integrator.t
     T = promote_type(eltype(u), typeof(t))
-    value(v, τ) = s.width == 1 ? s.zero(v, τ, integrator) : (out = similar(v, T, s.width); s.zero(out, v, τ, integrator); out[j])
-    g = value(u, t)
+    value(v, τ) = (out = similar(u, T, k); zero((out,), (v, q, (τ,))); out)
     flow = similar(u)
-    s.rhs(flow, u, q, t)
+    rhs(flow, u, q, t)
     h = T(integrator.tdir * time_step(t))   # a step in the direction of the integration
-    rate = (value(CasADiCodegen.Codegen.consistent!(u .+ h .* flow, s.rhs, q, t + h), t + h) - g) / abs(h)
-    opts = integrator.opts
+    g = value(u, t)
+    g, (value(CasADiCodegen.Codegen.consistent!(u .+ h .* flow, rhs, q, t + h), t + h) .- g) ./ abs(h)
+end
+
+"""
+    near_surface!(near, zero, rhs, integrator, found; far = false) -> near
+
+Set `near[j]` to the direction, +1 or -1, in which the flow moves the element `j` of the
+event function away from its surface, and to 0 for an element that is not on its surface.
+`zero` and `rhs` are the functions of `surface_motion`.
+
+An element that is zero is on its surface. The element of an event, for which `found(j)`
+holds, is on its surface when it is within `NEAR_TOLERANCES` times the change that the
+tolerances of the solver allow in the state: the arc integrator that gives the state at the
+event and the search that found it differ by about the tolerances, so the next search can
+start on the near side of the surface. The change of sign of that element in the direction
+`near[j]` is then the same event. With `far`, such an element can also be on the side to
+which it moves.
+"""
+function near_surface!(near::Vector{Int}, zero, rhs, integrator, found; far::Bool = false)
+    fill!(near, 0)
+    u, q, t = integrator.u, integrator.p, integrator.t
+    T, k = promote_type(eltype(u), typeof(t)), length(near)
+    value(v) = (out = similar(u, T, k); zero((out,), (v, q, (t,))); out)
+    any(found, eachindex(near)) || any(x -> iszero(SciMLBase.value(x)), value(u)) || return near
+    g, rate = surface_motion(zero, rhs, integrator, k)
     tolerance(x, i) = x isa Number ? x : x[i]
-    band = zero(g)
-    for i in eachindex(u)
-        # Loop invariant: `band` sums the changes of the element for the tolerances of the states before `i`.
-        shifted = copy(u)
-        shifted[i] += tolerance(opts.abstol, i) + tolerance(opts.reltol, i) * abs(u[i])
-        band += abs(value(shifted, t) - g)
+    band = fill!(similar(g), 0)
+    if any(found, eachindex(near))
+        for i in eachindex(u)
+            # Loop invariant: `band` sums the changes of the elements for the tolerances of the states before `i`.
+            shifted = copy(u)
+            shifted[i] += tolerance(integrator.opts.abstol, i) + tolerance(integrator.opts.reltol, i) * abs(u[i])
+            band .+= abs.(value(shifted) .- g)
+        end
     end
-    !iszero(rate) && g * rate <= 0 && abs(g) <= NEAR_TOLERANCES * band && (near[j] = rate > 0 ? 1 : -1)
+    for j in eachindex(near)
+        x, v = SciMLBase.value(g[j]), SciMLBase.value(rate[j])
+        on_surface = iszero(x) || (found(j) && (far || x * v <= 0) && abs(x) <= NEAR_TOLERANCES * band[j])
+        on_surface && !iszero(v) && !isnan(v) && (near[j] = v > 0 ? 1 : -1)
+    end
     near
+end
+
+"""
+    leave_surface!(near, name, zero, rhs, integrator, returns)
+
+Set `near[j]` to 0 for each element `j` that left its surface in the direction `near[j]`
+(see `near_surface!`) in the steps of `integrator` since then.
+
+An element that is on the other side of its surface and moves away from it came back within
+one step, and the solver did not see it. This is an error when `returns(j)` holds, that is,
+when this change of sign is an event.
+"""
+function leave_surface!(near::Vector{Int}, name, zero, rhs, integrator, returns)
+    g, rate = surface_motion(zero, rhs, integrator, length(near))
+    for j in eachindex(near)
+        # Loop invariant: the elements before `j` that left their surface, or came back to it, have the direction 0.
+        near[j] == 0 && continue
+        side, motion = near[j] * SciMLBase.value(g[j]), near[j] * SciMLBase.value(rate[j])
+        side < 0 && motion < 0 && returns(j) &&
+            error("integrator \"$name\": element $j of the event function changed its sign twice within one step before the time $(integrator.t), so the solver missed an event; the events follow each other too fast for its steps")
+        (side > 0 || (side < 0 && motion < 0)) && (near[j] = 0)
+    end
+    near
+end
+
+"The first step after an event, as a part of the step that the solver proposes (see `short_step!`)."
+const SHORT_STEP = 1e-8
+
+"""
+    short_step!(integrator, dt)
+
+Make the next step of an adaptive `integrator` the part `SHORT_STEP` of the proposed step
+`dt`, but not less than 1024 floating-point steps of the time. The solver sees one change of
+sign per step, and none of an element that starts at zero. The steps then grow by a limited
+factor, so that a step ends between an event and the next one.
+"""
+function short_step!(integrator, dt)
+    opts = integrator.opts
+    (hasproperty(opts, :adaptive) && opts.adaptive) || return nothing
+    least = max(1024 * eps(abs(integrator.t)), abs(oftype(integrator.t, opts.dtmin)))
+    if iszero(dt)
+        # A solver that starts has no first step yet.
+        SciMLBase.auto_dt_reset!(integrator)
+        dt = integrator.dt
+    end
+    step = integrator.tdir * min(max(SHORT_STEP * abs(dt), least), max(abs(dt), least))
+    SciMLBase.set_proposed_dt!(integrator, step)
+    integrator.iter == 0 && (integrator.dt = step)
+    nothing
 end
 
 """
@@ -586,7 +671,7 @@ function CasADiCodegen.Codegen.warm(s::GridSolver)
 end
 
 """
-    event_callback(name, rhs, zero, jump, events, count, limit)
+    event_callback(name, rhs, zero, jump, near, count, limit)
 
 Return the SciML callback of the event functions `zero!((e,), (u, p, (t,)))` of an
 integrator of CasADi (see `CasADiCodegen.Codegen.event_functions`): when `e[i]` changes its sign
@@ -597,15 +682,24 @@ after the event. The algebraic states then satisfy the algebraic equations of `r
 with those before the event as `z`, then with those that satisfy the algebraic equations
 after it, which the derivatives of the states need.
 
-Each event increments `count[]`, and the event after `limit` of them throws an error.
+Each event increments `count[]`, and the event after `limit` of them throws an error. An
+event that the solver missed soon after another one is an error too (see `leave_surface!`).
+`near` has one element per event function: 1 for one that rises from its surface, and 0
+otherwise (see `rising!`).
 """
-function event_callback(name::String, rhs, zero, jump, events::Int, count::Base.RefValue{Int}, limit::Int)
+function event_callback(name::String, rhs, zero, jump, near::Vector{Int}, count::Base.RefValue{Int}, limit::Int)
     before, algebraic = Float64[], rhs.mass === nothing ? Int[] : findall(iszero, rhs.mass)
     z = zeros(length(algebraic))
     condition(out, u, t, integrator) = (zero((out,), (u, integrator.p, (t,))); nothing)
     # `crossings[i]` is -1 when value `i` changes its sign from positive to negative, and +1 for the opposite change.
     function event!(integrator, crossings)
-        any(<(0), crossings) || return SciMLBase.derivative_discontinuity!(integrator, false)
+        foreach(i -> crossings[i] != 0 && (near[i] = 0), eachindex(near))
+        any(!iszero, near) && leave_surface!(near, name, zero, rhs, integrator, i -> true)
+        from_surface(i) = crossings[i] != 0 || near[i] != 0
+        if !any(<(0), crossings)
+            rising!(near, zero, rhs, integrator, from_surface)
+            return SciMLBase.derivative_discontinuity!(integrator, false)
+        end
         for i in eachindex(crossings)
             # Loop invariant: the state of `integrator` follows the events before `i`.
             crossings[i] < 0 || continue
@@ -621,9 +715,33 @@ function event_callback(name::String, rhs, zero, jump, events::Int, count::Base.
             integrator.u[algebraic] .= z
         end
         CasADiCodegen.Codegen.consistent!(integrator.u, rhs, integrator.p, integrator.t)
+        rising!(near, zero, rhs, integrator, from_surface)
         nothing
     end
-    SciMLBase.VectorContinuousCallback(condition, event!, events; save_positions = (false, false))
+    function start!(callback, u, t, integrator)
+        rising!(near, zero, rhs, integrator, i -> false)
+        SciMLBase.derivative_discontinuity!(integrator, false)
+    end
+    # The solver evaluates this condition after each step; the callback has no effect of its own.
+    check(u, t, integrator) = (any(!iszero, near) && leave_surface!(near, name, zero, rhs, integrator, i -> true); false)
+    SciMLBase.CallbackSet(SciMLBase.VectorContinuousCallback(condition, event!, length(near); initialize = start!, save_positions = (false, false)),
+                          SciMLBase.DiscreteCallback(check, identity; save_positions = (false, false)))
+end
+
+"""
+    rising!(near, zero, rhs, integrator, found)
+
+Set `near[i]` to 1 for each event function `i` that rises from its surface at the state of
+`integrator`, and to 0 for the others (see `near_surface!`), and make the next step short
+when there is one: the function can fall through zero again at once, which is an event.
+"""
+function rising!(near::Vector{Int}, zero, rhs, integrator, found)
+    before = map(found, eachindex(near))
+    near_surface!(near, zero, rhs, integrator, i -> true; far = true)
+    any(==(1), near) && short_step!(integrator, integrator.iter == 0 ? integrator.dt : SciMLBase.get_proposed_dt(integrator))
+    near_surface!(near, zero, rhs, integrator, i -> before[i]; far = true)
+    replace!(near, -1 => 0)
+    nothing
 end
 
 """
@@ -679,15 +797,15 @@ end
 final_time(s::EventIntegration) = s.times[end] == s.t0 ? s.t0 + 1 : s.times[end]
 
 function make_state(s::EventIntegration, ::Type{S}, u0::Vector{Float64}, q0::Vector{Float64}) where {S}
-    count = Ref(0)
-    callback = event_callback(s.name, s.rhs, s.zero, s.jump, s.sizes[4], count, s.sizes[5])
+    count, near = Ref(0), zeros(Int, s.sizes[4])
+    callback = event_callback(s.name, s.rhs, s.zero, s.jump, near, count, s.sizes[5])
     problem = SciMLBase.ODEProblem{true,S}(problem_function(s.rhs, S), u0, (s.t0, final_time(s)), q0)
     integrator = SciMLBase.init(problem, s.alg; callback, save_everystep = false, save_start = false, save_end = false, PREPARED..., s.options...)
-    (; integrator, count, path = zeros(s.sizes[1] * length(s.times)))
+    (; integrator, count, near, path = zeros(s.sizes[1] * length(s.times)))
 end
 
 function integrate!(state, s::EventIntegration, x0, p, u)
-    integrator, path = state.integrator, state.path
+    integrator, path, near = state.integrator, state.path, state.near
     n, np, nu = s.sizes
     q, u0 = integrator.p, integrator.sol.prob.u0
     copyto!(q, 1, p, 1, np)
@@ -710,6 +828,7 @@ function integrate!(state, s::EventIntegration, x0, p, u)
         if k < length(s.times) && nu > 0
             copyto!(q, np + 1, u, k * nu + 1, nu)
             SciMLBase.derivative_discontinuity!(integrator, true)
+            rising!(near, s.zero, s.rhs, integrator, i -> near[i] != 0)
         end
     end
     path
@@ -2246,12 +2365,12 @@ function SciMLBase.ODEProblem(I::CasADiCodegen.Function, x0::AbstractVector{<:Re
     controls = reshape(float(collect(u)), model.nu, intervals)
     first_controls = controls[:, control_interval(model.times, model.t0, 1)]
     callback = get(options, :callback, nothing)
-    rhs = model.nz == 0 ? G.RightSide(nothing) : G.emitted_right_side(model)
+    rhs = model.nz == 0 && model.events == 0 ? G.RightSide(nothing) : G.emitted_right_side(model)
     if model.events > 0
         transition = casadi.has_function(I, "transition") ? casadi.get_function(I, "transition") : nothing
         events = G.event_functions(model, transition)
         emitted(g) = G.Emitted(G.build_function(g; expression = Val{false}, nonzeros = true), g, :nonzeros)
-        found = event_callback(model.name, rhs, emitted(events.zero), emitted(events.jump), model.events, Ref(0), typemax(Int))
+        found = event_callback(model.name, rhs, emitted(events.zero), emitted(events.jump), zeros(Int, model.events), Ref(0), typemax(Int))
         callback = callback === nothing ? found : SciMLBase.CallbackSet(found, callback)
     end
     # Each integrator changes its own parameters, so a solve that stops inside an interval leaves those of the problem as they are.

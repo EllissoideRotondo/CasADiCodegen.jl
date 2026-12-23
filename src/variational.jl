@@ -26,15 +26,15 @@ not answer this question: it takes a call whose derivatives are disabled as inde
 function occurs(f::casadi.Function, i::Int)
     if casadi.is_a(f, "SXFunction")
         arguments = SX[x for x in casadi.sx_in(f)]
-        result = first(as_list(casadi.call(f, arguments, true, false)))
+        result = first(casadi.call(f, arguments, true, false))
     elseif casadi.is_a(f, "MXFunction")
         arguments = MX[x for x in casadi.mx_in(f)]
         result = first(defining_outputs(f))
     else
         return true
     end
-    found = casadi.symvar(result)
-    !isempty(found) && casadi.depends_on(casadi.veccat(found), arguments[i+1])
+    found = typeof(result)[x for x in casadi.symvar(result)]
+    !isempty(found) && casadi.depends_on(reduce(vcat, found), arguments[i+1])
 end
 
 """

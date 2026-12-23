@@ -54,6 +54,10 @@ s0, c0 = MX.sym("s0", 2), MX.sym("c0", 2)
 sf, te = bounce(s0, c0, t0, tf)                # te has the three times of contact
 ```
 
+After an event, the integrator starts with a small step, so that it also finds an event that
+follows soon. When the events follow each other too fast for its steps, for example when a
+rebound is lower than the tolerances, the call throws an error.
+
 ## Use several event functions
 
 Make `"zero"` a column of event functions, and `"transition"` one column for all of them

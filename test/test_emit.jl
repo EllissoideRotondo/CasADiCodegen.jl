@@ -63,6 +63,24 @@ end
     end
 end
 
+# Regression: the comparisons of ForwardDiff.jl also compare the partials of numbers with equal values, so that a
+# dual number at a boundary took the other branch than its value.
+@testset "a dual number takes the branch of its value" begin
+    x = SX.sym("x")
+    cases = [(casadi.if_else(x <= 1, x^2, 5 * x), 1.0, 1.0, 2.0),              # point, value and derivative
+             (casadi.if_else(x >= 1, 3 * x, x^2), 1.0, 3.0, 3.0),
+             (casadi.if_else(x == 0, 1, sin(x) / x), 0.0, 1.0, 0.0),
+             (casadi.if_else(casadi.ne(x, 0), sin(x) / x, 1), 0.0, 1.0, 0.0),
+             (casadi.if_else(casadi.logic_and(x >= 0, x <= 1), x + 5, 100), 1.0, 6.0, 1.0)]
+    f = CasADiCodegen.Function("f", [x], [first(case) for case in cases])
+    g = build_function(f; nonzeros = true, expression = Val{false})
+    for (k, (_, at, value, slope)) in enumerate(cases), seed in (1.0, -1.0)
+        dual = ForwardDiff.Dual(ForwardDiff.Dual(at, seed), ForwardDiff.Dual(seed, 0.0))
+        y = g([[zero(dual)] for _ in cases], ([dual],))[k][1]
+        @test ForwardDiff.value(ForwardDiff.value(y)) == value && ForwardDiff.partials(ForwardDiff.value(y), 1) == seed * slope
+    end
+end
+
 @testset "domain errors give NaN, as in CasADi" begin
     alg = Algorithm("d",
         [I(:OP_INPUT, 1, 1, 1), I(:OP_SQRT, 2, 1), I(:OP_OUTPUT, 1, 2, 1),

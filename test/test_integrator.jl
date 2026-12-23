@@ -455,6 +455,34 @@ end
     @test_throws "terminal" integrator("plain", Vern9(), delete!(copy(swing), "zero"); terminal = false, TIGHT...)
 end
 
+# A ball under the gravity 9.81 that leaves the ground with the speed c after its first contact and with the speed 4
+# after the later ones: the state [height, speed, contacts] at the time T, from the height h with the speed v.
+function rebound(h, v, c, T)
+    t, contacts = 0.0, 0
+    for _ in 1:1000
+        flight = (v + sqrt(v^2 + 2 * 9.81 * h)) / 9.81
+        t + flight > T && return [h + v * (T - t) - 9.81 * (T - t)^2 / 2, v - 9.81 * (T - t), contacts]
+        t, h, v, contacts = t + flight, 0.0, contacts == 0 ? c : 4.0, contacts + 1
+    end
+end
+
+# Regression: a rebound shorter than one step of the solver was missed, and the ball fell through the ground.
+@testset "a rebound shorter than a step" begin
+    x, c = SX.sym("x", 3), SX.sym("c")
+    ball = Dict("x" => x, "p" => c, "ode" => vcat(x[2], SX(-9.81), SX(0)), "zero" => x[1],
+                "transition" => vcat(x[1], casadi.if_else(x[3] < 0.5, c, 4.0), x[3] + 1))
+    F = integrator("rebound", Vern9(), ball; events = 5, exact = false, terminal = false, direction = -1, TIGHT...)
+    for speed in (0.5, 5e-4, 1e-4)
+        @test closeto(casadi_eval(F, [1.0, 0.0, 0.0], speed, 0.0, 1.0)[1:1], [rebound(1.0, 0.0, speed, 1.0)], 1e-7)
+    end
+    # A start on the ground, or within the rounding of it, is no contact.
+    for height in (0.0, 1e-16, -1e-16)
+        @test closeto(casadi_eval(F, [height, 0.05, 0.0], 0.5, 0.0, 0.2)[1:1], [rebound(0.0, 0.05, 0.5, 0.2)], 1e-7)
+    end
+    # A rebound far below the tolerance cannot be followed: an error, and no wrong state.
+    @test_throws "missed an event" casadi_eval(F, [1.0, 0.0, 0.0], 1e-9, 0.0, 1.0)
+end
+
 # Several event functions: the first element of "zero" that changes its sign selects the column of
 # "transition", and the result "ie" names it. With `exact = false` fewer events than `events` can
 # come before the final time; "ne" counts them, and a missing event has the final time as its time.

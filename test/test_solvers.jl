@@ -162,6 +162,23 @@ end
         written = Base.invokelatest((r, a) -> src.Written.run_nonzeros!(r, a), [fill(NaN, 6)], Tuple(values))
         @test all_agree(written, expected[1:1]; rtol = 1e-9)
     end
+    # Bug: a rebound shorter than one step of the solver was missed, and the ball fell through the ground.
+    @testset "a rebound shorter than a step" begin
+        s, c = MX.sym("s", 3), MX.sym("c")
+        falling = Dict("x" => s, "p" => c, "ode" => vcat(s[2], MX(-9.81), MX(0)), "zero" => s[1])
+        leave = casadi.Function("transition", Dict("x" => s, "p" => c, "post_x" => vcat(s[1], casadi.if_else(s[3] < 0.5, c, 4.0), s[3] + 1)),
+                                casadi.event_in(), casadi.event_out())
+        ball = casadi.integrator("ball", "cvodes", falling, 0.0, 1.0, Dict("transition" => leave))
+        reached = CasADiCodegen.Function("reached", [s, c], [ball(s, MX(0, 1), c, MX(0, 1), MX(), MX(), MX())[1]])
+        g = native(reached; solvers)
+        for speed in (0.5, 5e-4, 1e-4)
+            # Two contacts: at t1 with the speed `speed` after it, and at t2 with the speed 4.
+            t1 = sqrt(2 / 9.81)
+            t2 = t1 + 2 * speed / 9.81
+            exact = [4 * (1 - t2) - 9.81 * (1 - t2)^2 / 2, 4 - 9.81 * (1 - t2), 2.0]
+            @test all_agree(evaluated(g, reached, [[1.0, 0.0, 0.0], [speed]]), [exact]; rtol = 1e-7)
+        end
+    end
     # As the integrator of CasADi, a call stops after `max_events` events, 20 by default: an elastic ball under a strong
     # gravity hits the ground about 30 times.
     @test_throws "more than 20 events" evaluated(native(plain; solvers), plain, [values[1], [1.0], fill(2000.0, 3)])
