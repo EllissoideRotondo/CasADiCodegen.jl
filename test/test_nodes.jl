@@ -347,6 +347,13 @@ end
         end
         external = casadi.external("model", joinpath(directory, "libmodel.so"))
         @test K.external_library(external) == joinpath(directory, "libmodel.so")
+        # Regression: a file of the current directory with the name of the function is not the library.
+        cd(() -> (write("model", "text"); @test K.external_library(external) == joinpath(directory, "libmodel.so")), directory)
+        if !Sys.iswindows()
+            accented = mkdir(joinpath(directory, "modèle"))
+            cp(joinpath(directory, "libmodel.so"), joinpath(accented, "libmodel.so"))
+            @test K.external_library(casadi.external("model", joinpath(accented, "libmodel.so"))) == joinpath(accented, "libmodel.so")
+        end
         x, p = MX.sym("x", 2), MX.sym("p")
         f = CasADiCodegen.Function("f", [x, p], [external(x, p)[1] * 2 + external(2 * x, p)[2], external(x, p)[3]])
         g = native(f)
@@ -538,7 +545,13 @@ end
     end
     @testset "dual numbers" begin
         H = MX.sym("H", 3, 3)
-        f = CasADiCodegen.Function("convex", [H], [casadi.convexify(H, Dict("strategy" => "eigen-reflect"))])
+        # The eigenvalue algorithm loses derivatives at elements near zero, so it refuses dual numbers.
+        for strategy in ("eigen-clip", "eigen-reflect")
+            refused = native(CasADiCodegen.Function("convex", [H], [casadi.convexify(H, Dict("strategy" => strategy))]))
+            dual = ForwardDiff.Dual.([2.0, 0, 0, 0, 3, 0, 0, 0, 5], 1.0)
+            @test_throws "has no derivative" refused([zero(dual)], (dual,))
+        end
+        f = CasADiCodegen.Function("convex", [H], [casadi.convexify(H, Dict("strategy" => "regularize"))])
         g, value, direction = native(f), [2.0, 1, 0.3, 1, -3, 0.5, 0.3, 0.5, 1], [0.1, 0.2, 0, 0.2, -0.3, 0.1, 0, 0.1, 0.4]
         run(s) = g([zeros(typeof(s), 9)], (value .+ s .* direction,))[1]
         h = 1e-6

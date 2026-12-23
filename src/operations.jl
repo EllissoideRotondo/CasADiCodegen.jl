@@ -638,6 +638,9 @@ function convexify!(w, t, base, margin, x, out, scratch)
         end
         return nothing
     end
+    # The eigenvalue algorithm replaces small elements by zero, which would lose their derivatives.
+    eltype(w) <: AbstractFloat ||
+        error("`convexify` with the strategy eigen-clip or eigen-reflect has no derivative: it accepts floating-point numbers only, not ", eltype(w))
     block = scratch + nin
     trace = block + nmax * nmax
     pp = trace + 2 * max(nmax - 1, 0) * max_iter

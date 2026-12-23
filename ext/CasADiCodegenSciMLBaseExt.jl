@@ -537,8 +537,8 @@ function near_surface!(near::Vector{Int}, s::EventSolver, integrator, previous::
     g = value(u, t)
     flow = similar(u)
     s.rhs(flow, u, q, t)
-    h = T(sqrt(eps(Float64))) * max(1, abs(t))
-    rate = (value(CasADiCodegen.Codegen.consistent!(u .+ h .* flow, s.rhs, q, t + h), t + h) - g) / h
+    h = T(integrator.tdir * sqrt(eps(Float64)) * max(1, abs(t)))   # a step in the direction of the integration
+    rate = (value(CasADiCodegen.Codegen.consistent!(u .+ h .* flow, s.rhs, q, t + h), t + h) - g) / abs(h)
     opts = integrator.opts
     tolerance(x, i) = x isa Number ? x : x[i]
     band = zero(g)

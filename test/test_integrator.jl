@@ -431,6 +431,13 @@ end
     b = bounces(vcat(h0, MX(0.0)), q, MX(0.0), tf)[3]
     @test closeto(casadi_eval(CasADiCodegen.Function("b", [h0, q, tf], [b, jacobian(b, every)]), 5.0, [9.81, 0.8], T),
                   [times(at), vec(ForwardDiff.jacobian(times, at))], 1e-4)
+    # Regression: backward in time, the event at the start of the next search has the opposite
+    # sign of the rate in time, so an event was found twice or the next one was missed.
+    for tolerance in (1e-6, 1e-9, 1e-12)
+        O = (; TIGHT..., abstol = tolerance, reltol = tolerance)
+        back = integrator("swing_back", Vern9(), swing; events = 3, O...)
+        @test closeto(casadi_eval(CasADiCodegen.Function("k", [y0], [back(y0, MX(0.0), MX(-50.0))[2]]), [1.0, 0.0]), [[-π / 2, -3π / 2, -5π / 2]], 1e-4)
+    end
     # Fewer events than asked before the final time.
     err = try ode_emitted(g, ([5.0], [9.81, 0.8], [1.5])); nothing catch e; e end
     @test err isa ErrorException && occursin("no event", err.msg)

@@ -55,7 +55,7 @@ an error, although agreement there does not prove agreement at every input.
 |---|---|
 | Interpolant `linear` or `bspline` with fixed values or values as an argument, for `linear` also the grid as an argument; also with `inline`, which lets CasADi differentiate by the values | The grid search and B-spline recursion of CasADi, with every `lookup_mode`: `linear` (scan), `exact` (equidistant grid), `binary` (bisection) |
 | B-spline node; `einstein` (sum of tensor products over repeated indices); `kron_contract` (block products without forming the Kronecker product); `repsum` (sum of equal blocks); `find` (index of the first nonzero) | The loops of CasADi over tables read from its C code |
-| `convexify`, which makes a symmetric matrix positive definite | The routines of CasADi 3.8.2 for the three strategies, statement by statement |
+| `convexify`, which makes a symmetric matrix positive definite | The routines of CasADi 3.8.2 for the three strategies, statement by statement. `eigen-clip` and `eigen-reflect` refuse dual numbers, because the eigenvalue algorithm loses derivatives at elements near zero; CasADi has no derivative of the node |
 | `attachAssert`, `monitor`, `printme`, `dump`, `lift` (a mark for the lifted Newton method) | The check, print or file of CasADi; the value passes through |
 | `map`, serial, on threads or with OpenMP | One loop over blocks of columns in one thread; a map of a Julia function is written out, one call per block |
 | External function from a compiled library | A direct call of the library, `Float64` only |

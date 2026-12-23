@@ -85,28 +85,34 @@ function (e::ExternalCall)(arguments::Vararg{Any,N}) where {N}
     s.returned
 end
 
+"True when `path` names a file, and false for a text that the system refuses as a path, such as one that is too long."
+names_file(path::String) = try isfile(path) catch err; err isa Base.IOError ? false : rethrow() end
+
 """
     external_library(f) -> String
 
 Return the path of the compiled library of the external function `f`. The
 CasADi interface does not expose it, so it is read from the serial form of
-`f`: the path is the text in it that names a file.
+`f`, which has each text after its length in four bytes: the path is the text
+that names a file, and the name of `f` only when no other text does.
 
 Throws `ArgumentError` when no such file exists. CasADi can also compile a
 library in memory, which has no path.
 """
 function external_library(f::casadi.Function)
     code = codeunits(casadi.serialize(f))
+    files = String[]
     for shift in 0:1
         bytes = UInt8[(code[k+1] - 0x61) << 4 | (code[k] - 0x61) & 0x0f for k in 1+shift:2:length(code)-1]
-        printable = [0x20 <= b <= 0x7e for b in bytes]
-        for (start, _, _, len) in runs(1:length(bytes), printable), stop in start+len-1:-1:start+1
-            # Loop invariant: no longer text from this start names a file.
-            path = String(bytes[start:stop])
-            isfile(path) && return abspath(path)
+        for k in 1:length(bytes)-4
+            len = sum(Int(bytes[k+i]) << 8i for i in 0:3)
+            2 <= len <= length(bytes) - k - 3 || continue
+            path = String(bytes[k+4:k+3+len])
+            isvalid(path) && !any(iscntrl, path) && names_file(path) && push!(files, path)
         end
     end
-    throw(ArgumentError("the library of the external function \"$(casadi.name(f))\" is not a file that this package can find"))
+    isempty(files) && throw(ArgumentError("the library of the external function \"$(casadi.name(f))\" is not a file that this package can find"))
+    abspath(files[something(findfirst(!=(casadi.name(f)), files), 1)])
 end
 
 function external_call(f::casadi.Function)
