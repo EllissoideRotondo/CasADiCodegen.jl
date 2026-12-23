@@ -460,7 +460,7 @@ function run!(state, s::EventSolver, t0, tf, previous::Int = 0)
     # An element that leaves its surface can come back at once, and that second change of its sign is an event.
     returns(j) = j > s.width - s.switching ? near[j] == 1 : near[j] != 0 && s.direction != near[j]
     near_surface!(near, s.zero.zero, s.rhs, integrator, j -> true; far = true)
-    any(returns, eachindex(near)) && short_step!(integrator, integrator.dt)
+    any(returns, eachindex(near)) && returns_soon(s.zero.zero, s.rhs, integrator, s.width, returns) && short_step!(integrator, integrator.dt)
     near_surface!(near, s.zero.zero, s.rhs, integrator, j -> j == previous && j <= s.width - s.switching)
     # The return code after a step is `Success` when the run can continue.
     continues() = integrator.sol.retcode in (SciMLBase.ReturnCode.Default, SciMLBase.ReturnCode.Success)
@@ -544,13 +544,13 @@ end
 const NEAR_TOLERANCES = 100
 
 """
-    surface_motion(zero, rhs, integrator, k) -> (g, rate)
+    surface_motion(zero, rhs, integrator, k, u = integrator.u, t = integrator.t) -> (g, rate)
 
-Return the `k` elements of the event function `zero!((e,), (u, p, (t,)))` at the state of
-`integrator`, and their rates in the direction of the integration.
+Return the `k` elements of the event function `zero!((e,), (u, p, (t,)))` at the state `u`
+and the time `t`, and their rates in the direction of the integration.
 """
-function surface_motion(zero, rhs, integrator, k::Int)
-    u, q, t = integrator.u, integrator.p, integrator.t
+function surface_motion(zero, rhs, integrator, k::Int, u = integrator.u, t = integrator.t)
+    q = integrator.p
     T = promote_type(eltype(u), typeof(t))
     value(v, τ) = (out = similar(u, T, k); zero((out,), (v, q, (τ,))); out)
     flow = similar(u)
@@ -621,6 +621,33 @@ function leave_surface!(near::Vector{Int}, name, zero, rhs, integrator, returns)
         (side > 0 || (side < 0 && motion < 0)) && (near[j] = 0)
     end
     near
+end
+
+"The number of first steps within which an element that comes back to its surface makes the first step short (see `returns_soon`)."
+const RETURN_STEPS = 10
+
+"""
+    returns_soon(zero, rhs, integrator, k, returns) -> Bool
+
+True when an element `j` of the `k` event functions with `returns(j)`, which leaves its
+surface at the state of `integrator`, can be back within `RETURN_STEPS` times the next step.
+The estimate takes the second derivative of the element as constant. `leave_surface!`
+finds a return that comes earlier than the estimate.
+"""
+function returns_soon(zero, rhs, integrator, k::Int, returns)
+    u, t, dt = integrator.u, integrator.t, integrator.dt
+    iszero(dt) && return true
+    h = dt / 8
+    flow = similar(u)
+    rhs(flow, u, integrator.p, t)
+    _, rate = surface_motion(zero, rhs, integrator, k)
+    _, later = surface_motion(zero, rhs, integrator, k, CasADiCodegen.Codegen.consistent!(u .+ h .* flow, rhs, integrator.p, t + h), t + h)
+    any(1:k) do j
+        returns(j) || return false
+        v, change = SciMLBase.value(rate[j]), SciMLBase.value(later[j] - rate[j])
+        # The element is v τ + (change / h) τ^2 / 2 after the time τ; a comparison with NaN gives a short step.
+        !(-sign(v) * change * RETURN_STEPS * 8 < 2 * abs(v))
+    end
 end
 
 "The first step after an event, as a part of the step that the solver proposes (see `short_step!`)."
