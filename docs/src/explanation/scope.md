@@ -91,7 +91,13 @@ package is refused at build time with a message that names the function and the 
   runs it.
 - An operation outside its domain gives `NaN` through NaNMath.jl, as in CasADi;
   `nanmath = false` selects the Base functions, which throw. `erfinv` is
-  `SpecialFunctions.erfinv`, whereas that of CasADi has a relative error up to 1e-4.
+  `SpecialFunctions.erfinv`, whereas that of CasADi has a relative error up to 1e-4. For a
+  power with an infinite number, NaNMath.jl follows the domain of the real power:
+  `(-2)^Inf`, `(-1)^Inf` and `(-Inf)^0.5` give `NaN`, where the C library gives a number.
+- With `expand = true` the code comes from the SX form that CasADi makes of an MX function.
+  In that form a `conditional` with short circuit compares its index with each case, so an
+  index that is not a whole number selects the default case, whereas the MX form rounds it
+  toward zero.
 - Determinant, inverse, and linear solve with a matrix below 8 rows use dense LU where
   CasADi uses sparse QR, so results agree to rounding error and a singular matrix gives
   `Inf` or `NaN` without an error. A linear solve with a sparse matrix of 8 rows or more
@@ -105,7 +111,21 @@ package is refused at build time with a message that names the function and the 
 - CasADi 3.8.2 returns a wrong value, read from other memory, for the sum into nonzeros
   at a fixed slice plus computed indices, the reverse derivative of a read such as
   `get_nz(v, false, Slice(1, 5, 2), i)`; the generated code gives the correct sum.
+- CasADi 3.8.2 omits a part of the Jacobian of a linear solve `A \ b` in an MX graph: when
+  `A` has a diagonal or triangular sparsity pattern and `b` does not depend on the same
+  input, `jacobian` gives zero for the dependence on `A`. The generated code evaluates the
+  graph that CasADi returns, so it gives the same zeros. `gradient` and `jtimes` are
+  correct, and so is the Jacobian after `densify(A)`.
 - CasADi 3.8.2 misses a `cvodes` event that falls on an output time, so the state does
   not jump there or later. The replacing code (see
   [Replace an integrator that has events](@ref)) applies the event and returns the state
   after it at that output time.
+
+## Threads
+
+Generated code calls no function of CasADi, so several threads can run it at the same time;
+a replaced solver keeps one state per task. Building it is different: the CasADi library
+that this package loads counts the references to its objects without a lock, so CasADi
+calls, tracing and code generation must run on one thread. Julia can also free a CasADi
+object on another thread while a session builds functions; `julia -t 1,0` starts a session
+with one thread, where this cannot occur.
