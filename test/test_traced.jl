@@ -131,6 +131,9 @@ end
         @test value ≈ [hypot(u, u, 3), hypot(u, 2u, 0.0, 3.0)]
         @test vec(slope) ≈ [2u / hypot(u, u, 3), 5u / hypot(u, 2u, 3)]
     end
+    # The square of each constant is too large for the type of the constant.
+    large = CasadiFunction("large", [x], [untraced([hypot(t, 2^32, 0), hypot(t, 1f20, 0)])])
+    @test build_function(large; expression = Val{false})[1]([3.0]) ≈ [hypot(3.0, 2.0^32), hypot(3.0, Float64(1f20))]
 end
 
 @testset "reciprocals of traced values and their derivatives" begin

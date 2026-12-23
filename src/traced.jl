@@ -190,7 +190,8 @@ function Base.hypot(a::Traced{S}, b::Real, c::Real, rest::Real...) where {S<:Sym
     values = (a, b, c, rest...)
     any(x -> x isa Traced && !(x isa Traced{S}), values) &&
         throw(ArgumentError("hypot joins an SX trace and an MX trace: trace with one of SX and MX"))
-    sqrt(sum(abs2, values))
+    # The square of a constant can overflow in the type of the constant.
+    sqrt(sum(x -> abs2(convert(Traced{S}, x)), values))
 end
 Base.cbrt(a::Traced{S}) where {S<:Symbolic} = Traced{S}(casadi.sign(a.value) * casadi.power(casadi.abs(a.value), S(1 / 3)))
 SpecialFunctions.erf(a::Traced{S}) where {S<:Symbolic} = Traced{S}(casadi.erf(a.value))

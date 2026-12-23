@@ -50,11 +50,20 @@ end
 element_fields(::Type) = ()
 element_fields(::Type{T}, field, fields...) where {T} = element_fields(T, fields...)
 element_fields(::Type{T}, field::AbstractArray{T}, fields...) where {T} = (memories(field)..., element_fields(T, fields...)...)""",
-    # An integer argument is converted, because the arithmetic of integers overflows.
+    # An integer argument is converted, because the arithmetic of integers overflows. The
+    # promotion with Float16 changes a type that computes with integers, such as a dual
+    # number of integers, and no floating-point type. The elements of an array with an
+    # abstract element type, such as Real, get the type that holds all of them.
     :floating => """
 floating(a) = a
-floating(a::Integer) = Float64(a)
-floating(a::AbstractArray{<:Integer}) = convert(AbstractArray{Float64}, a)""",
+floating(a::Number) = convert(floating_type(typeof(a)), a)
+floating(a::Tuple) = map(floating, a)
+function floating(a::AbstractArray{T}) where {T}
+    F = isconcretetype(T) ? floating_type(T) : common_type(a)
+    F === T ? a : isconcretetype(F) ? convert(AbstractArray{F}, a) : map(floating, a)
+end
+floating_type(::Type{T}) where {T} = promote_type(T, Float16) === T || !isconcretetype(promote_type(T, Float64)) ? T : promote_type(T, Float64)
+common_type(a) = isempty(a) ? eltype(a) : foldl((T, x) -> promote_type(T, floating_type(typeof(x))), a; init = Union{})""",
     :alias_error => "@noinline alias_error(name::String) = throw(ArgumentError(string(name, \": a result array shares memory with an argument; pass separate arrays\")))",
     # Generated code reads and writes elements 1, 2, ... without bounds checks.
     :offset => "offset(a) = a isa AbstractArray && Base.has_offset_axes(a)",
@@ -74,7 +83,7 @@ function low(w, grid, n, x, mode)
     if mode == 1
         first = w[grid+1]
         v = (x - first) * (n - 1) / (w[grid+n] - first)
-        abs(v) < 9.2e18 && return clamp(trunc(Int, v)::Int, 0, n - 2)
+        -2.0^63 <= v < 2.0^63 && return clamp(trunc(Int, v)::Int, 0, n - 2)
         return Sys.ARCH === :aarch64 && v > 0 ? n - 2 : 0
     elseif mode == 2
         (n < 2 || x < w[grid+2]) && return 0

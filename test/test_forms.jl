@@ -308,10 +308,10 @@ end
     @test !occursin("SparseArrays", dense) && !occursin("stored", dense)
 end
 
-@testset "a sparse matrix costs as much as its stored values after the first call" begin
+@testset "the pattern of a sparse matrix is compared at the first call only" begin
     # Regression: the pattern of a SparseMatrixCSC was compared with that of the function at every call,
     # which cost five times the evaluation of this bidiagonal Jacobian.
-    n = 1000
+    n = 5
     x = SX.sym("x", n)
     f = CasADiCodegen.Function("j", [x], [CasADiCodegen.jacobian(vcat([x[k]^2 + (k > 1 ? x[k-1] : 0.0) for k in 1:n]...), x)])
     _, g! = build_function(f; expression = Val{false})
@@ -319,8 +319,10 @@ end
     J, v = SparseMatrixCSC(casadi.sparsity_out(f, 0)), rand(n)
     g!((J,), (v,))
     @test nonzeros(J) == h!((zeros(nnz(J)),), (v,))[1]
-    fastest(call) = minimum(@elapsed(for _ in 1:20; call(); end) for _ in 1:50)
-    @test fastest(() -> g!((J,), (v,))) < 2 * fastest(() -> h!((nonzeros(J),), (v,)))
+    # A comparison refuses these row indices, so a call that accepts them made none.
+    reverse!(rowvals(J), 1, 2)
+    @test_throws "pattern of a sparse matrix" g!((SparseMatrixCSC(n, n, copy(J.colptr), copy(rowvals(J)), zeros(nnz(J))),), (v,))
+    @test nonzeros(g!((J,), (2v,))[1]) == h!((zeros(nnz(J)),), (2v,))[1]
 end
 
 @testset "property: each form equals CasADi on random patterns" begin
@@ -474,7 +476,8 @@ end
         f = CasadiFunction("f", [x], [vcat(x[1] * x[1], x[1]^3, x[1] - x[2], x[1]^x[2], casadi.fmod(x[1], x[2]))])
         g, g! = build_function(f; expression = Val{false}, options...)
         h! = build_function(f; expression = Val{false}, nonzeros = true, options...)
-        for v in ([4_000_000_000, 3], UInt8[200, 201], Int32[100_000, 3], [4, -3], [4, 0], 1:2)
+        for v in ([4_000_000_000, 3], UInt8[200, 201], Int32[100_000, 3], [4, -3], [4, 0], 1:2,
+                  Real[4_000_000_000, 3.0], Any[4_000_000_000, 3], Union{Int,Float64}[4_000_000_000, 3])
             expected = g(Float64.(v))
             @test isequal(g(v), expected)
             @test isequal(g(SVector{2}(v)), SVector{5}(expected))
@@ -482,6 +485,18 @@ end
             @test isequal(h!((zeros(5),), (v,))[1], expected)
         end
     end
+    # Dual numbers of integers, and a tuple in place of an array.
+    x = SX.sym("x", 2)
+    g, _ = build_function(CasadiFunction("f", [x], [x[1] * x[1] * x[2]]); expression = Val{false})
+    @test only(g((4_000_000_000, 3))) == 4.8e19
+    @test ForwardDiff.gradient(v -> only(g(v)), [4_000_000_000, 3]) == [2.4e10, 1.6e19]
+    @test ForwardDiff.value(only(g([ForwardDiff.Dual(4_000_000_000, 1), ForwardDiff.Dual(3, 0)]))) == 4.8e19
+    # An array with an abstract element type keeps the derivatives that it holds.
+    @test ForwardDiff.derivative(t -> only(g(Real[4_000_000_000, t])), 1.0) == 1.6e19
+    # A sparse matrix with an abstract element type keeps its stored zeros.
+    X = SX.sym("X", casadi.Sparsity.lower(2))
+    g, _ = build_function(CasadiFunction("f", [X], [X[1, 1] * X[1, 1] + X[2, 2]]); expression = Val{false})
+    @test only(g(SparseMatrixCSC(2, 2, [1, 3, 4], [1, 2, 2], Real[4_000_000_000, 0, 3]))) == 1.6e19 + 3
     # A number in place of an array.
     x = SX.sym("x")
     g, _ = build_function(CasadiFunction("f", [x], [x * x]); expression = Val{false}, nanmath = false)

@@ -99,6 +99,9 @@ end
     for numbers in ([-3.0, -1.0, -0.4, 0.21, 0.8], [1.39, 1.4, 2.0, 2.5, 0.5], [0.2, 0.19999999999999998, 0.20000000000000004, 1.9, -0.99], [NaN, Inf, -Inf, 0.0, 1.0])
         @test isequal(evaluated(native(f), f, [grid, numbers]), mx_casadi(f, [grid, numbers]))
     end
+    # The limits of the 64-bit whole numbers, to which the mode "exact" converts the place.
+    large = [[0.0, 0.5, 1.0, 2.0, 3.0, 5.0], [9.21e18, prevfloat(2.0^63), 2.0^63, -2.0^63, nextfloat(-2.0^63)]]
+    @test isequal(evaluated(native(f), f, large), mx_casadi(f, large))
 end
 
 @testset "sum of blocks" begin
