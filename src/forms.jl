@@ -211,6 +211,28 @@ function methods_wanted(alg, force_SA::Bool)
     (!force_SA, force_SA || (!isempty(alg.sparsity_in) && elements <= STATIC_LIMIT))
 end
 
+const METHODS = (:nonzeros, :inplace, :outofplace, :static)
+
+"""
+    written_methods(alg, methods, force_SA) -> (; nonzeros, inplace, ordinary, static)
+
+Return which functions and methods a source file holds, from the keywords of
+`generate_julia`. With `methods = nothing` it holds each one that `alg` can have. A
+requested method brings those that it calls: the method for ordinary arrays calls the
+in-place function, which calls the function on nonzeros when a sparsity pattern of `alg`
+has structural zeros.
+"""
+function written_methods(alg, methods, force_SA::Bool)
+    ordinary, static = methods_wanted(alg, force_SA)
+    methods === nothing && return (; nonzeros = true, inplace = true, ordinary, static)
+    @requires !isempty(methods) && issubset(methods, METHODS) "`methods` must hold one or more of $(join(repr.(METHODS), ", ")); got $(repr(methods))"
+    @requires !(force_SA && :outofplace in methods) "`force_SA = true` leaves no method for ordinary arrays, which `:outofplace` in `methods` asks for"
+    @requires static || !(:static in methods) "$(alg.name): `:static` in `methods` needs a function with an input and with at most $STATIC_LIMIT output elements"
+    ordinary, static = :outofplace in methods, :static in methods
+    inplace = ordinary || :inplace in methods
+    (; nonzeros = :nonzeros in methods || (inplace && !isempty(index_tables(alg))), inplace, ordinary, static)
+end
+
 """
     static_warning(alg, static, ref, id) -> Vector{Any}
 
@@ -244,23 +266,29 @@ The out-of-place function has a method for a static array as its first argument,
 returns static arrays. With `force_SA` that is its only method, for any argument. Above
 `STATIC_LIMIT` the method with ordinary arrays warns once for a static argument, with the
 log id `log_id` (see `static_warning`). `julia` is that of `mx_definitions`. Without
-`vector_columns`, an output of one column is a matrix of one column.
+`vector_columns`, an output of one column is a matrix of one column. `written`, from
+`written_methods`, selects the definitions.
 """
 function form_definitions(alg, name::Symbol, chunk_size::ChunkSize, ref, force_SA::Bool; key = identity, julia = identity,
-                          log_id::Union{Nothing,Symbol} = nothing, vector_columns::Bool = true)
+                          log_id::Union{Nothing,Symbol} = nothing, vector_columns::Bool = true,
+                          written = written_methods(alg, nothing, force_SA))
     base, arguments = outofplace_name(name), argument_names(alg)
+    (; inplace, ordinary, static) = written
+    # The method with static arrays reads the tables of its inputs only, and checks no pattern.
+    tables = inplace ? index_tables(alg) : static ? [t for t in index_tables(alg) if t[1][1] === :in] : []
     table(kind, k) = Symbol(base, :_index_, kind, k)
     check(kind, k) = Symbol(base, :_check_, kind, k)
     definitions = Expr[Expr(:const, :($(table(kind, k)) = $(Expr(:vect, indices...))))
-                       for ((kind, k), indices) in index_tables(alg)]
-    append!(definitions, (Expr(:const, :($(check(kind, k)) = $(ref(:Helpers, :PatternCheck))($(table(kind, k)))))
-                          for ((kind, k), _) in index_tables(alg)))
+                       for ((kind, k), indices) in tables]
+    inplace && append!(definitions, (Expr(:const, :($(check(kind, k)) = $(ref(:Helpers, :PatternCheck))($(table(kind, k)))))
+                          for ((kind, k), _) in tables))
+    inplace || static || return definitions
     frame = named_frame(alg, core_name(name), chunk_size, ref; julia)
-    ordinary, static = methods_wanted(alg, force_SA)
     typed = force_SA || !static ? arguments : Any[:($(arguments[1])::$(ref(:StaticArraysCore, :StaticArray))), arguments[2:end]...]
-    push!(definitions, inplace_function(alg, :($name(res, arg)), frame, core_name(name), table, check, ref, key(name)))
-    warning = static_warning(alg, static, ref, log_id)
-    ordinary && push!(definitions, outofplace_function(alg, :($base($(arguments...))), name, ref; warning, vector_columns))
+    inplace && push!(definitions, inplace_function(alg, :($name(res, arg)), frame, core_name(name), table, check, ref, key(name)))
+    # A method that the caller left out is not one that the size of the outputs excludes.
+    warning() = static_warning(alg, methods_wanted(alg, force_SA)[2], ref, log_id)
+    ordinary && push!(definitions, outofplace_function(alg, :($base($(arguments...))), name, ref; warning = warning(), vector_columns))
     static && push!(definitions, static_function(alg, :($base($(typed...))), frame, table, ref, key(name); vector_columns))
     named_calls(alg, definitions, julia)
 end

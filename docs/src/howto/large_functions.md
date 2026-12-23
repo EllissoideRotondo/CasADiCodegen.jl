@@ -82,3 +82,25 @@ deleted at any time.
 | `collocation` with derivatives of the second order | 16.6 s | 533 s | 14.6 s | 144 s |
 
 On Julia 1.12, run such tests with `Pkg.test(...; julia_args = ["--check-bounds=auto"])`.
+
+## Write only the methods that a program calls
+
+A source file from `generate_julia` holds four forms of the function: the one on vectors of
+nonzeros, the in-place one, the out-of-place one for ordinary arrays and the one for static
+arrays. All but the out-of-place one hold a copy of the computation. Pass `methods` to write only
+those that the program calls:
+
+```julia
+generate_julia(f, "static.jl"; methods = (:static,))
+```
+
+The sizes below are for the dense Hessian of a zonal gravity potential of degree 6:
+
+| `methods` | Size of the file in bytes |
+|---|---:|
+| all, the default | 82,463 |
+| `(:inplace, :static)` | 55,527 |
+| `(:outofplace,)`, which includes `:inplace` | 29,248 |
+| `(:static,)` | 27,698 |
+
+A call of a form that the file does not hold throws a `MethodError` or an `UndefVarError`.

@@ -351,13 +351,15 @@ chunk_name(name::Symbol, c::Int) = Symbol(name, :_chunk, c)
 Named function definitions that implement the algorithm: the entry point
 `name(res, arg)` last, preceded by the functions `(w)` that it calls: one per
 chunk of scalar code that needs more than one chunk, and those of matrix code.
+With `entry = false` the entry point is left out.
 `key(name)` gives the key of `work_vector`.
 """
-function function_definitions(alg::Algorithm, name::Symbol, chunk_size::ChunkSize, ref; key = identity, julia = identity)
+function function_definitions(alg::Algorithm, name::Symbol, chunk_size::ChunkSize, ref; key = identity, julia = identity, entry::Bool = true)
     @requires Base.isidentifier(name) "\"$name\" is not a valid function name"
     definitions = Expr[chunk_function(:($(chunk_name(name, c))(w)), statements)
                        for (c, statements) in enumerate(split_statements(alg, chunk_size, ref))]
-    push!(definitions, entry_function(alg, :($name(res, arg)), named_frame(alg, name, chunk_size, ref), ref, key(name)))
+    entry && push!(definitions, entry_function(alg, :($name(res, arg)), named_frame(alg, name, chunk_size, ref), ref, key(name)))
+    definitions
 end
 
 """

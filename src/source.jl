@@ -183,7 +183,7 @@ end
 
 """
     generate_julia(f, path; module_name, force_SA = false, vector_columns = true,
-                   name = Symbol(name_of_f, "!"),
+                   name = Symbol(name_of_f, "!"), methods = nothing,
                    chunk_size = nothing, split_above = nothing, nanmath = true,
                    expand = true, solvers = nothing, optlevel = nothing) -> path
     generate_julia(f, io::IO; kwargs...) -> nothing
@@ -192,10 +192,11 @@ Write Julia source code for the CasADi function `f` to the file `path` or to the
 `io`. The output is one module with the functions of [`build_function`](@ref), which
 describes them.
 
-The module holds:
+The module holds these functions, or those that `methods` selects, and constants:
 
 - the in-place function `name`;
-- the out-of-place function, whose name is `name` without `!`;
+- the out-of-place function, whose name is `name` without `!`, with a method for ordinary
+  arrays and one for static arrays;
 - the function on nonzeros, `f_nonzeros!` for a function `f`;
 - the constants `NAME`, `NAMES_IN`, `NAMES_OUT`, `NNZ_IN`, `NNZ_OUT`, `NWORK`,
   `SPARSITY_IN`, `SPARSITY_OUT` and `DEPENDENCIES`. Each sparsity pattern is
@@ -211,12 +212,24 @@ solvers again, so it also loads CasADiCodegen.jl, SciMLBase.jl and the packages 
 algorithms.
 
 Throws an `ArgumentError` if `module_name` or `name` is not a valid identifier, if `name`
-does not end with `!`, or if `f` has free symbols or an operation outside the package's
-scope.
+does not end with `!`, if `f` has free symbols or an operation outside the package's
+scope, or if `methods` is empty, holds another symbol, holds `:outofplace` together with
+`force_SA = true`, or holds `:static` for a function without inputs or with more than 1024
+output elements.
 
 # Keywords
 - `module_name`: the name of the module, a valid identifier. The default is the name of
   `f` with its first letter in upper case.
+- `methods = nothing`: with a tuple of the symbols below, the module holds only these
+  functions and those that they call, so it is smaller and precompiles faster. The three
+  bodies of code are about equal in size, and `:outofplace` adds a short method.
+  - `:static`: the out-of-place method for static arrays. An ordinary array as first
+    argument then gives a `MethodError`, unless `force_SA = true`.
+  - `:inplace`: the in-place function. It brings the function on nonzeros if a sparsity
+    pattern of `f` has structural zeros.
+  - `:outofplace`: the out-of-place method for ordinary arrays. It brings the in-place
+    function.
+  - `:nonzeros`: the function on nonzeros.
 - `optlevel = nothing`: with an integer from 0 to 3, the module sets its optimization
   level with `Base.Experimental.@optlevel`.
 - The other keywords of the signature mean what they mean for [`build_function`](@ref).
@@ -226,6 +239,7 @@ scope.
 generate_julia(f, "f.jl"; module_name = :F)
 include("f.jl")
 F.f([2.0, 3.0])         # the out-of-place function
+generate_julia(f, "static.jl"; methods = (:static,))    # only the method for static arrays
 ```
 """
 function generate_julia(f, io::IO;
@@ -234,11 +248,13 @@ function generate_julia(f, io::IO;
                         chunk_size::Union{Nothing,Integer} = nothing,
                         split_above::Union{Nothing,Integer} = nothing, nanmath::Bool = true,
                         expand::Bool = true, seen::Union{Nothing,Set{Symbol}} = nothing,
-                        solvers::Union{Nothing,Solvers} = nothing, optlevel::Union{Nothing,Integer} = nothing)
+                        solvers::Union{Nothing,Solvers} = nothing, optlevel::Union{Nothing,Integer} = nothing,
+                        methods = nothing)
     @requires Base.isidentifier(module_name) "\"$module_name\" is not a valid module name"
     check_optlevel(optlevel)
     chunk_size = Split(chunk_size, split_above)
     alg = one_function(algorithm(f; expand, solvers), chunk_size)
+    written = written_methods(alg, methods, force_SA)
     used = Set{Tuple{Symbol,Symbol}}()
     source_ref(owner, fname) = (push!(used, (owner, fname));
                                 owner === :Helpers ? fname : Expr(:., owner, QuoteNode(fname)))
@@ -246,8 +262,8 @@ function generate_julia(f, io::IO;
     ref = nanmath ? source_ref : throwing(source_ref)
     writer = SourceWriter(roots, Dict{Symbol,Base.PkgId}(), Any[], IdDict{Any,Any}(), chunk_size, ref)
     julia(f) = source(writer, f)
-    definitions = function_definitions(alg, core_name(name), chunk_size, ref; julia)
-    append!(definitions, form_definitions(alg, name, chunk_size, ref, force_SA; julia, vector_columns))
+    definitions = function_definitions(alg, core_name(name), chunk_size, ref; julia, entry = written.nonzeros)
+    append!(definitions, form_definitions(alg, name, chunk_size, ref, force_SA; julia, vector_columns, written))
     frame = named_frame(alg, core_name(name), chunk_size, ref; julia)
     nwork = frame === nothing ? 0 : frame[1][3]
     # `is_stored` and `PatternCheck` are defined with `stored`.

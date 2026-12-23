@@ -218,8 +218,8 @@ named_calls(alg, definitions, julia) = definitions
 named_frame(alg::StagedAlgorithm, name::Symbol, chunk_size::ChunkSize, ref; julia = identity) = nothing
 runtime_frame(alg::StagedAlgorithm, chunk_size::ChunkSize, ref) = nothing
 
-function_definitions(alg::StagedAlgorithm, name::Symbol, chunk_size::ChunkSize, ref; key = identity, julia = identity) =
-    named_calls(alg, Expr[entry_function(alg, :($name(res, arg)), nothing, ref, key(name))], julia)
+function_definitions(alg::StagedAlgorithm, name::Symbol, chunk_size::ChunkSize, ref; key = identity, julia = identity, entry::Bool = true) =
+    entry ? named_calls(alg, Expr[entry_function(alg, :($name(res, arg)), nothing, ref, key(name))], julia) : Expr[]
 
 """
     one_function(alg, split) -> algorithm

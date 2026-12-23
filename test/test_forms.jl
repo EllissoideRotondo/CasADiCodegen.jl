@@ -157,6 +157,41 @@ end
                                  "function f(arg1::StaticArraysCore.StaticArray, arg2)"))
 end
 
+@testset "output forms: the methods of a source file" begin
+    x = SX.sym("x", 3)
+    dense = CasADiCodegen.Function("d", [x], [vcat(x[1] * x[2], sin(x[3]))])
+    sparse = CasADiCodegen.Function("d", [x], [casadi.jacobian(vcat(x[1] * x[2], sin(x[3])), x)])
+    u = [0.4, -1.2, 0.7]
+    written(f; options...) = sprint(io -> generate_julia(f, io; module_name = :Gen, options...))
+    load(text) = (m = Module(); Base.include_string(m, text); Base.invokelatest(getglobal, m, :Gen))
+    run(m, name, arguments...) = Base.invokelatest(Base.invokelatest(getglobal, m, name), arguments...)
+    held(text) = map(occursin(text), ("function d_nonzeros!(", "function d!(", "function d(arg1)", "function d(arg1::"))
+    for f in (dense, sparse), options in ((;), (; split_above = 0), (; expand = false))
+        expected, full = build_function(f; expression = Val{false})[1](u), written(f; options...)
+        @test held(full) == (true, true, true, true) && written(f; methods = (:nonzeros, :inplace, :outofplace, :static), options...) == full
+        # A structural zero makes the in-place function call the function on nonzeros.
+        core = f === sparse
+        for (methods, holds) in ((:static,) => (false, false, false, true), (:inplace,) => (core, true, false, false),
+                                 (:outofplace,) => (core, true, true, false), (:nonzeros,) => (true, false, false, false))
+            text = written(f; methods, options...)
+            @test held(text) == holds
+            m = load(text)
+            holds[4] && @test run(m, :d, SVector{3}(u)) ≈ expected && !occursin("SparseArrays", text)
+            holds[4] && @test_throws MethodError run(m, :d, u)
+            holds[3] && @test run(m, :d, u) ≈ expected
+            holds[2] && @test run(m, :d!, (zero(expected),), (u,))[1] ≈ expected
+            holds[1] && @test run(m, :d_nonzeros!, (zeros(casadi.nnz_out(f)),), (u,)) isa Tuple
+        end
+    end
+    forced = load(written(dense; methods = (:static,), force_SA = true))
+    @test run(forced, :d, u) isa SVector{2,Float64}
+    big = SX.sym("b", 1025)
+    @test_throws "one or more of" written(dense; methods = ())
+    @test_throws "one or more of" written(dense; methods = (:dynamic,))
+    @test_throws "no method for ordinary arrays" written(dense; methods = (:outofplace,), force_SA = true)
+    @test_throws "at most 1024" written(CasADiCodegen.Function("d", [big], [2 * big]); methods = (:static,))
+end
+
 @testset "output forms: wrong use" begin
     f = forms_function(SX)
     @test_throws ArgumentError build_function(f; name = :f)

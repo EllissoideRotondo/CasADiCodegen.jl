@@ -741,9 +741,10 @@ end
 named_frame(alg::MXAlgorithm, name::Symbol, chunk_size::ChunkSize, ref; julia = identity) =
     mx_definitions(alg, name, chunk_size, ref; julia)[2]
 
-function function_definitions(alg::MXAlgorithm, name::Symbol, chunk_size::ChunkSize, ref; key = identity, julia = identity)
+function function_definitions(alg::MXAlgorithm, name::Symbol, chunk_size::ChunkSize, ref; key = identity, julia = identity, entry::Bool = true)
     definitions, frame = mx_definitions(alg, name, chunk_size, ref; julia)
-    push!(definitions, entry_function(alg, :($name(res, arg)), frame, ref, key(name)))
+    entry && push!(definitions, entry_function(alg, :($name(res, arg)), frame, ref, key(name)))
+    definitions
 end
 
 substitute(ex::Expr, values) = Expr(ex.head, (substitute(a, values) for a in ex.args)...)
