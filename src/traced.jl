@@ -23,8 +23,9 @@ on the input, or
 [`CasADiCodegen.callback`](@ref "Call a Julia function from the model")
 for a Julia function with branches.
 
-`norm` is the square root of the sum of squares, without the scaling of LinearAlgebra, so
-it overflows for elements above about `1e154` and loses digits below about `1e-154`.
+`norm`, and `hypot` of three or more values, are the square root of the sum of squares,
+without the scaling of Julia, so they overflow for elements above about `1e154` and lose
+digits below about `1e-154`.
 
 See [`CasADiCodegen.traced`](@ref traced) and [`CasADiCodegen.untraced`](@ref untraced).
 """
@@ -97,7 +98,13 @@ Base.exp2(a::Traced) = oftype(a, 2.0)^a
 Base.exp10(a::Traced) = oftype(a, 10.0)^a
 Base.deg2rad(a::Traced) = a * (pi / 180)
 Base.rad2deg(a::Traced) = a * (180 / pi)
-Base.mod2pi(a::Traced) = mod(a, 2pi)
+# `mod(a, 2pi)` divides by the rounded 2π, which is wrong by the rounding error times the
+# number of turns. The sine and the cosine reduce by the exact 2π.
+function Base.mod2pi(a::Traced{S}) where {S<:Symbolic}
+    angle = atan(sin(a), cos(a))
+    turned = ifelse(angle < 0, angle + 2pi, angle)
+    Traced{S}(signed_select(((a >= 0) & (a <= 2pi)).value, a.value, turned.value))   # Float64(2π) is below 2π
+end
 # The generic methods of these tests answer `false` for every `Real` that is no `AbstractFloat`.
 Base.isnan(a::Traced) = !(a <= Inf)
 Base.isinf(a::Traced) = abs(a) == Inf
@@ -127,11 +134,14 @@ Base.mod(a::Traced{S}, b::Traced{S}) where {S<:Symbolic} = Traced{S}(julia_mod(a
 
 `ifelse(c, a, b)` of Julia as a CasADi expression, also for a signed zero. The `if_else`
 of CasADi scalars adds `c * a` and `!c * b`, so a chosen `-0.0` becomes `0.0`; here the
-sign comes from a choice between `±1`, which the sum keeps.
+sum is of values without their sign, which a choice between `±1` gives back. The products
+with `±1` are exact, and the derivative at zero is that of the chosen value, where the
+derivative of CasADi's `copysign(x, y)` for `x` is zero at `x = 0`.
 """
 function signed_select(c::S, a::S, b::S) where {S<:Symbolic}
     one_ = S(1.0)
-    casadi.copysign(casadi.if_else(c, a, b), casadi.if_else(c, casadi.copysign(one_, a), casadi.copysign(one_, b)))
+    s = casadi.if_else(c, casadi.copysign(one_, a), casadi.copysign(one_, b))
+    s * casadi.if_else(c, s * a, s * b)
 end
 
 """
@@ -147,9 +157,10 @@ function julia_mod(a::S, b::S) where {S<:Symbolic}
     r = casadi.fmod(a, b)
     zero_ = S(0.0)
     moved = casadi.logic_and(casadi.ne(r, zero_), casadi.ne(casadi.gt(r, zero_), casadi.gt(b, zero_)))
-    m = casadi.copysign(casadi.if_else(moved, r + b, r), b)
+    s = casadi.copysign(S(1.0), b)
+    m = s * casadi.if_else(moved, s * (r + b), s * r)                    # the sign of `b` also for a zero, as in `signed_select`
     VERSION < v"1.13" && return m
-    finite_a = casadi.eq(a - a, zero_)                                   # false for Inf and NaN
+    finite_a = casadi.lt(casadi.abs(a), S(Inf))                          # CasADi simplifies `a - a` to zero, also for Inf
     signed_select(casadi.logic_and(casadi.eq(casadi.abs(b), S(Inf)), finite_a), a, m)
 end
 
@@ -167,14 +178,20 @@ Base.copysign(a::Traced, b::Real) = copysign(promote(a, b)...)
 for T in (:Real, :Float64, :Float32, :Float16, :Signed, :Rational)
     @eval Base.copysign(a::$T, b::Traced) = copysign(promote(a, b)...)
 end
-Base.flipsign(a::Traced{S}, b::Traced{S}) where {S<:Symbolic} = ifelse(signbit(b), -a, a)
+Base.flipsign(a::Traced{S}, b::Traced{S}) where {S<:Symbolic} = a * copysign(one(a), b)   # `ifelse` loses the sign of a zero
 Base.flipsign(a::Traced, b::Real) = flipsign(promote(a, b)...)
 for T in (:Real, :Float64, :Float32, :Float16, :Signed)
     @eval Base.flipsign(a::$T, b::Traced) = flipsign(promote(a, b)...)
 end
 Base.hypot(a::Traced, b::Real) = hypot(promote(a, b)...)
 Base.hypot(a::Real, b::Traced) = hypot(promote(a, b)...)
-Base.hypot(a::Traced, b::Real, c::Real, rest::Real...) = foldl(hypot, (b, c, rest...); init = a)
+# A nested `hypot` has no derivative where its inner arguments are zero and the others are not.
+function Base.hypot(a::Traced{S}, b::Real, c::Real, rest::Real...) where {S<:Symbolic}
+    values = (a, b, c, rest...)
+    any(x -> x isa Traced && !(x isa Traced{S}), values) &&
+        throw(ArgumentError("hypot joins an SX trace and an MX trace: trace with one of SX and MX"))
+    sqrt(sum(abs2, values))
+end
 Base.cbrt(a::Traced{S}) where {S<:Symbolic} = Traced{S}(casadi.sign(a.value) * casadi.power(casadi.abs(a.value), S(1 / 3)))
 SpecialFunctions.erf(a::Traced{S}) where {S<:Symbolic} = Traced{S}(casadi.erf(a.value))
 SpecialFunctions.erfinv(a::Traced{S}) where {S<:Symbolic} = Traced{S}(casadi.erfinv(a.value))
@@ -222,6 +239,7 @@ end
 
 Return the traced selection: `a` where `condition` is not zero, else `b`. Both values stay
 in the graph, as with CasADi `if_else`, and the derivative is that of the selected value.
+A selected `-0.0` gives `0.0`.
 """
 Base.ifelse(condition::Traced{S}, a::Real, b::Real) where {S<:Symbolic} =
     Traced{S}(casadi.if_else(condition.value, convert(Traced{S}, a).value, convert(Traced{S}, b).value))

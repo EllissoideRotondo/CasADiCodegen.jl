@@ -92,6 +92,47 @@ end
     @test isequal(only(build_function(t; expression = Val{false})[1]([-0.5])), -0.0)
 end
 
+@testset "$S: clamp, trunc and flipsign keep the sign of zero, and selections the derivative at zero" for S in (SX, MX)
+    x, y = S.sym("x"), S.sym("y")
+    a, b = only(traced(x)), only(traced(y))
+    fs = ((u, v) -> ifelse(v < 0, -u, u), (u, v) -> ifelse(v < 0, u, -u), (u, v) -> ifelse(v < 0, 0.0, u), (u, v) -> ifelse(v < 0, u, 0.0),
+          flipsign, (u, v) -> clamp(u, -1.0, 1.0), (u, v) -> clamp(u, -abs(v), abs(v)), (u, v) -> trunc(u))
+    e = untraced([f(a, b) for f in fs])
+    g, _ = build_function(CasadiFunction("f", [x, y], [e, casadi.densify(casadi.jacobian(e, x))]); expression = Val{false})
+    @testset "u = $u, v = $v" for u in (0.0, -0.0, 0.5, -0.5), v in (1.0, -1.0)
+        value, slope = g([u], [v])
+        expected = [Float64(f(u, v)) for f in fs]
+        @test value == expected
+        @test all(isequal.(value[5:end], expected[5:end]))       # `ifelse` gives 0.0 for -0.0
+        @test vec(slope) == (v < 0 ? [-1, 1, 0, 1, -1, 1, 1, 0] : [1, -1, 1, 0, 1, 1, 1, 0])
+    end
+    # At a multiple of the divisor the derivative of the remainder is one from each side.
+    m = untraced(mod(a, b))
+    h, _ = build_function(CasadiFunction("m", [x, y], [m, casadi.densify(casadi.jacobian(m, x))]); expression = Val{false})
+    @testset "slope of mod($u, $v)" for (u, v) in ((0.0, 3.0), (6.0, 3.0), (6.0, -3.0), (-5.0, 3.0))
+        @test only(h([u], [v])[2]) == 1
+    end
+end
+
+@testset "$S: mod2pi and hypot of three or more values" for S in (SX, MX)
+    x = S.sym("x")
+    t = only(traced(x))
+    reduced, long = untraced(mod2pi(t)), untraced([hypot(t, t, 3), hypot(t, 2t, 0.0, 3.0)])
+    f = CasadiFunction("f", [x], [reduced, casadi.densify(casadi.jacobian(reduced, x)), long, casadi.densify(casadi.jacobian(long, x))])
+    g, _ = build_function(f; expression = Val{false})
+    @testset "mod2pi($u)" for u in (1e20, -1e20, 1e6, 2pi, nextfloat(2pi), 4pi, 7.0, -1.0, -1e-20, 0.0, -0.0)
+        value, slope = g([u])
+        @test only(value) ≈ mod2pi(u) rtol = 1e-15
+        @test signbit(only(value)) == signbit(mod2pi(u))
+        @test only(slope) ≈ 1
+    end
+    @testset "hypot at $u" for u in (0.0, 2.0)
+        _, _, value, slope = g([u])
+        @test value ≈ [hypot(u, u, 3), hypot(u, 2u, 0.0, 3.0)]
+        @test vec(slope) ≈ [2u / hypot(u, u, 3), 5u / hypot(u, 2u, 3)]
+    end
+end
+
 @testset "reciprocals of traced values and their derivatives" begin
     fs = (inv, x -> x^-1, x -> x^-2, sec, csc, cot, sech, csch, coth, x -> only(inv([x;;])), x -> only([x;;] \ [2.0]))
     @testset "$S" for S in (SX, MX)
