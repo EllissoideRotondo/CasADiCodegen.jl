@@ -191,8 +191,11 @@ function Base.hypot(a::Traced{S}, b::Real, c::Real, rest::Real...) where {S<:Sym
     any(x -> x isa Traced && !(x isa Traced{S}), values) &&
         throw(ArgumentError("hypot joins an SX trace and an MX trace: trace with one of SX and MX"))
     # The square of a constant can overflow in the type of the constant.
-    sqrt(sum(x -> abs2(convert(Traced{S}, x)), values))
+    Base.Math._hypot(map(x -> convert(Traced{S}, x), values))
 end
+# `hypot` of three or more values with a constant first comes here after the promotion. A method
+# of `hypot` for a traced value in any position would replace that of Base for plain numbers.
+Base.Math._hypot(values::Tuple{Traced{S},Traced{S},Traced{S},Vararg{Traced{S}}}) where {S<:Symbolic} = sqrt(sum(abs2, values))
 Base.cbrt(a::Traced{S}) where {S<:Symbolic} = Traced{S}(casadi.sign(a.value) * casadi.power(casadi.abs(a.value), S(1 / 3)))
 SpecialFunctions.erf(a::Traced{S}) where {S<:Symbolic} = Traced{S}(casadi.erf(a.value))
 SpecialFunctions.erfinv(a::Traced{S}) where {S<:Symbolic} = Traced{S}(casadi.erfinv(a.value))

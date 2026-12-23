@@ -131,6 +131,19 @@ end
         @test value ≈ [hypot(u, u, 3), hypot(u, 2u, 0.0, 3.0)]
         @test vec(slope) ≈ [2u / hypot(u, u, 3), 5u / hypot(u, 2u, 3)]
     end
+    # A constant comes first, and the traced value has any position after it.
+    fs = (x -> hypot(3, x, 4), x -> hypot(3.0, 4, x), x -> hypot(3, x, x), x -> hypot(1, 2, 3, x), x -> hypot(pi, 1 // 2, x, 1))
+    y = untraced([f(t) for f in fs])
+    slopes = untraced([ForwardDiff.derivative(f, t) for f in fs[1:3]])
+    h, _ = build_function(CasadiFunction("h", [x], [y, casadi.densify(casadi.jacobian(y, x)), slopes]); expression = Val{false})
+    @testset "hypot with a constant first at $u" for u in (0.0, -2.0)
+        value, slope, dual = h([u])
+        @test value ≈ [f(u) for f in fs]
+        @test vec(slope) ≈ [u / f(u) * n for (f, n) in zip(fs, (1, 1, 2, 1, 1))]
+        @test dual ≈ slope[1:3]
+    end
+    other = only(traced((S === SX ? MX : SX).sym("y")))
+    @test_throws "hypot joins an SX trace and an MX trace" hypot(t, 1, other)
     # The square of each constant is too large for the type of the constant.
     large = CasadiFunction("large", [x], [untraced([hypot(t, 2^32, 0), hypot(t, 1f20, 0)])])
     @test build_function(large; expression = Val{false})[1]([3.0]) ≈ [hypot(3.0, 2.0^32), hypot(3.0, Float64(1f20))]
