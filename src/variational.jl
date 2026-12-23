@@ -57,8 +57,10 @@ The equations hold where `f` is twice differentiable along the solution. They do
 the jumps of the derivatives at an event or at a switch of `f`.
 
 Throws an `ArgumentError` if `f` has another number of arguments or results, if its state
-or parameters are not a dense vector, if its result does not have the size of the state,
-if `order` is not 1 or 2, or if `parameters = true` for a function without parameters.
+or parameters are not a dense vector, if the state is empty, if the time does not have one
+element, if the result does not have the size of the state, if `order` is not 1 or 2, if
+`parameters = true` for a function without parameters, or if the CasADi options
+`is_diff_in` and `is_diff_out` of `f` disable a derivative that the equations need.
 
 # Examples
 ```jldoctest
@@ -86,8 +88,14 @@ function variational(f::casadi.Function; order::Integer = 1, parameters::Bool = 
     @requires order in (1, 2) "`order` must be 1 or 2; got $order"
     @requires !parameters || inputs >= 2 "$name: `parameters = true` needs a function with a parameter argument"
     @requires all(i -> isvector(casadi.sparsity_in(f, i)), 0:min(inputs, 2)-1) "$name: the state and the parameters must be dense vectors"
+    @requires inputs < 3 || (isvector(casadi.sparsity_in(f, 2)) && casadi.numel_in(f, 2) == 1) "$name: the time must have one element"
     n = casadi.size1_in(f, 0)
+    @requires n >= 1 "$name: the state must have at least one element"
     @requires (casadi.size1_out(f, 0), casadi.size2_out(f, 0)) == (n, 1) "$name: the result must have the $n elements of the state"
+    # CasADi takes a disabled derivative as zero in the call of an MX function, without an error.
+    @requires casadi.is_diff_in(f, 0) "$name: the option `is_diff_in` disables the derivatives by the state"
+    @requires !parameters || casadi.is_diff_in(f, 1) "$name: the option `is_diff_in` disables the derivatives by the parameters"
+    @requires casadi.is_diff_out(f, 0) "$name: the option `is_diff_out` disables the derivatives of the result"
 
     # SX symbols for an SX function, so that its call gives expressions and not a call node.
     T = casadi.is_a(f, "SXFunction") ? SX : MX
@@ -156,6 +164,7 @@ directions: `stm[:, v.states]` holds the derivatives by the initial state, and
 `variational_parts.(v, solution.u)`.
 """
 function variational_parts(v::Variational, z::AbstractVector{<:Number})
+    Base.require_one_based_indexing(z)
     n, m = length(v.states), directions(v)
     @requires length(z) == state_length(v) "the state must have $(state_length(v)) elements; got $(length(z))"
     x, stm = z[1:n], reshape(z[n+1:n+n*m], n, m)

@@ -72,4 +72,19 @@ end
     @test_throws "2 elements of the state" variational(CasADiCodegen.Function("g", [x, p], [x[1] * p]))
     @test_throws "with one result" variational(CasADiCodegen.Function("g", [x], [x, x]))
     @test_throws "must have 2 elements" CasADiCodegen.variational_state(variational(f), [1.0])
+    @test_throws "one element" variational(CasADiCodegen.Function("g", [x, p, SX.sym("t", 2)], [x * p]))
+    @test_throws "at least one element" variational(CasADiCodegen.Function("g", [SX.sym("x", 0)], [SX(0, 1)]))
+    # The indices of this state are 2:7.
+    @test_throws "offset arrays" variational_parts(variational(f), view(zeros(8), Base.IdentityUnitRange(2:7)))
+end
+
+# CasADi takes the derivatives that these options disable as zero in a call of an MX function.
+@testset "disabled derivatives of $T" for T in (SX, MX)
+    x, p = T.sym("x"), T.sym("p")
+    marked(option, values) = CasADiCodegen.Function("f", [x, p], [p * x], Dict(option => values))
+    @test_throws "is_diff_in" variational(marked("is_diff_in", [false, true]))
+    @test_throws "is_diff_out" variational(marked("is_diff_out", [false]))
+    f = marked("is_diff_in", [true, false])
+    @test_throws "is_diff_in" variational(f; parameters = true)
+    @test ending(variational(f), [3.0], [2.0], 0.5).stm[1] ≈ exp(1)
 end
