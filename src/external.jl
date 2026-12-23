@@ -88,31 +88,34 @@ end
 "True when `path` names a file, and false for a text that the system refuses as a path, such as one that is too long."
 names_file(path::String) = try isfile(path) catch err; err isa Base.IOError ? false : rethrow() end
 
+"The bytes `v` in the serial form of CasADi: two letters from `a` to `p` for each byte, the low four bits first."
+serial_letters(v) = String(reduce(vcat, ([0x61 + (b & 0x0f), 0x61 + (b >> 4)] for b in v)))
+
 """
     external_library(f) -> String
 
 Return the path of the compiled library of the external function `f`. The
 CasADi interface does not expose it, so it is read from the serial form of
-`f`, which has each text after its length in four bytes: the path is the text
-that names a file, and the name of `f` only when no other text does.
+`f`. There a text follows its length in four bytes, and the record of a library
+is the text `DllLibrary`, a version number of four bytes and the path.
 
 Throws `ArgumentError` when no such file exists. CasADi can also compile a
 library in memory, which has no path.
 """
 function external_library(f::casadi.Function)
-    code = codeunits(casadi.serialize(f))
-    files = String[]
-    for shift in 0:1
-        bytes = UInt8[(code[k+1] - 0x61) << 4 | (code[k] - 0x61) & 0x0f for k in 1+shift:2:length(code)-1]
-        for k in 1:length(bytes)-4
-            len = sum(Int(bytes[k+i]) << 8i for i in 0:3)
-            2 <= len <= length(bytes) - k - 3 || continue
-            path = String(bytes[k+4:k+3+len])
-            isvalid(path) && !any(iscntrl, path) && names_file(path) && push!(files, path)
-        end
+    code = casadi.serialize(f)
+    letters = codeunits(code)
+    record = serial_letters([0x0a, 0x00, 0x00, 0x00, codeunits("DllLibrary")...])
+    # The name of a function can be the same text, so each place is tried.
+    for place in findall(record, code)
+        bytes = UInt8[(letters[k+1] - 0x61) << 4 | (letters[k] - 0x61) & 0x0f for k in last(place)+1:2:length(letters)-1]
+        length(bytes) > 8 || continue
+        len = sum(Int(bytes[4+i]) << 8(i - 1) for i in 1:4)
+        1 <= len <= length(bytes) - 8 || continue
+        path = String(bytes[9:8+len])
+        isvalid(path) && !any(iscntrl, path) && names_file(path) && return abspath(path)
     end
-    isempty(files) && throw(ArgumentError("the library of the external function \"$(casadi.name(f))\" is not a file that this package can find"))
-    abspath(files[something(findfirst(!=(casadi.name(f)), files), 1)])
+    throw(ArgumentError("the library of the external function \"$(casadi.name(f))\" is not a file that this package can find"))
 end
 
 function external_call(f::casadi.Function)

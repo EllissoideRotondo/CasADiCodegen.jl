@@ -347,8 +347,12 @@ end
         end
         external = casadi.external("model", joinpath(directory, "libmodel.so"))
         @test K.external_library(external) == joinpath(directory, "libmodel.so")
-        # Regression: a file of the current directory with the name of the function is not the library.
-        cd(() -> (write("model", "text"); @test K.external_library(external) == joinpath(directory, "libmodel.so")), directory)
+        # Regression: a file of the current directory whose name is another text of the serial form is not the library.
+        cd(directory) do
+            foreach(name -> write(name, "text"), ("model", "source", "i0", "o0", "DllLibrary"))
+            @test K.external_library(external) == joinpath(directory, "libmodel.so")
+            @test K.external_library(casadi.external("model", "./libmodel.so")) == joinpath(pwd(), "libmodel.so")
+        end
         if !Sys.iswindows()
             accented = mkdir(joinpath(directory, "modèle"))
             cp(joinpath(directory, "libmodel.so"), joinpath(accented, "libmodel.so"))

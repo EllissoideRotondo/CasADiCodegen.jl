@@ -455,6 +455,15 @@ end
         d(k, l) = inverse[1, ends[l][1]] * inverse[ends[l][2], ends[k][1]] * x[ends[k][2]]
         @test ForwardDiff.hessian(v -> run(v)[1], at) ≈ [d(k, l) + d(l, k) for k in eachindex(at), l in eachindex(at)]
     end
+    # The square of this diagonal is a finite number, and twice the square is not.
+    solve! = build_function(CasadiFunction("f", [A, b], [casadi.solve(A, b)]); expression = Val{false}, nonzeros = true)
+    for sign in (1, -1)
+        at = [ForwardDiff.Dual(r == c ? 1e154 * sign : 0.0, r == c ? 1.0 : 0.0) for (r, c) in zip(rows, columns)]
+        solution = similar(at, n)
+        solve!([solution], (at, eltype(at).(1e154 * rhs)))
+        @test ForwardDiff.value.(solution) ≈ sign * rhs
+        @test 1e154 * ForwardDiff.partials.(solution, 1) ≈ -rhs
+    end
 end
 
 @testset "property: random matrix graphs equal CasADi" begin

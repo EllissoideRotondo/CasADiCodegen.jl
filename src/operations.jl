@@ -161,10 +161,14 @@ function qr_factor!(w, t, base, a, s)
         norm = sqrt(v0 * v0 + sigma)
         if !(eltype(w) <: AbstractFloat) && norm != 0
             # The branches of CasADi have no derivative by the elements below `v0` where they are
-            # zero. For dual numbers, the reflector of the other sign is smooth at each v0 != 0.
+            # zero. For dual numbers, the reflector of the other sign is smooth at each v0 != 0. Its
+            # vector starts with 1, so that no product of two large values overflows.
             v0 > 0 && (norm = -norm)
-            w[v+first] = v0 - norm
-            w[beta+c] = -1 / (norm * w[v+first])
+            for k in first+1:last
+                w[v+k] /= v0 - norm
+            end
+            w[v+first] = one(eltype(w))
+            w[beta+c] = 1 - v0 / norm
         elseif sigma == 0
             w[v+first] = one(eltype(w))
             w[beta+c] = v0 <= 0 ? 2 * one(eltype(w)) : zero(eltype(w))
