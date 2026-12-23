@@ -14,7 +14,8 @@ where `erfc` is near `2e-17`, the value is zero. Its derivative keeps full accur
 values, and `A \\ b` for a structured or sparse `A`, are formed by CasADi,
 since LinearAlgebra's factorizations choose pivots by comparing values. A comparison
 gives a traced condition, not a `Bool`, so an `if`, `&&` or `? :` on traced values throws
-a `TypeError` instead of following one branch. A condition times a value gives the value
+a `TypeError` instead of following one branch. An operation on an SX trace and an MX trace
+throws an `ArgumentError`. A condition times a value gives the value
 or zero, as a `Bool` does: `(x <= 0) * Inf` is zero for a positive `x`.
 `mod` and `clamp` give Julia's results, also for a large quotient, signed zeros and NaN.
 `min` and `max` are CasADi's `fmin` and `fmax`, which return the other operand for a NaN,
@@ -36,6 +37,8 @@ end
 Traced(value::S) where {S<:Symbolic} = Traced{S}(value)
 Traced{S}(x::Traced{S}) where {S<:Symbolic} = x
 Traced{S}(x::Real) where {S<:Symbolic} = Traced{S}(convert(S, Float64(x)))
+mixed_traces() = throw(ArgumentError("an operation joins an SX trace and an MX trace: trace with one of SX and MX"))
+Traced{S}(::Traced) where {S<:Symbolic} = mixed_traces()
 
 Base.convert(::Type{Traced{S}}, x::Real) where {S<:Symbolic} = Traced{S}(x)
 Base.convert(::Type{Traced{S}}, x::Traced{S}) where {S<:Symbolic} = x
@@ -44,6 +47,8 @@ Base.promote_rule(::Type{Traced{S}}, ::Type{<:Real}) where {S<:Symbolic} = Trace
 # disagree and the promotion recurses. The constant becomes a Float64 in the graph.
 Base.promote_rule(::Type{Traced{S}}, ::Type{BigFloat}) where {S<:Symbolic} = Traced{S}
 Base.promote_rule(::Type{BigFloat}, ::Type{Traced{S}}) where {S<:Symbolic} = Traced{S}
+Base.promote_rule(::Type{Traced{SX}}, ::Type{Traced{MX}}) = mixed_traces()
+Base.promote_rule(::Type{Traced{MX}}, ::Type{Traced{SX}}) = mixed_traces()
 
 Base.zero(::Type{Traced{S}}) where {S<:Symbolic} = Traced{S}(0.0)
 Base.one(::Type{Traced{S}}) where {S<:Symbolic} = Traced{S}(1.0)
@@ -115,10 +120,10 @@ Base.clamp(x::Traced{S}, lo::Real, hi::Real) where {S<:Symbolic} =
 for f in (:&, :|)
     @eval Base.$f(a::Traced{S}, b::Real) where {S<:Symbolic} = $f(a, convert(Traced{S}, b))
     @eval Base.$f(a::Real, b::Traced{S}) where {S<:Symbolic} = $f(convert(Traced{S}, a), b)
-    @eval Base.$f(a::Traced, b::Traced) = throw(ArgumentError("a condition joins an SX trace and an MX trace: trace with one of SX and MX"))
+    @eval Base.$f(a::Traced, b::Traced) = mixed_traces()
 end
 for f in (:copysign, :flipsign, :hypot)
-    @eval Base.$f(a::Traced, b::Traced) = throw(ArgumentError(string($(string(f)), " joins an SX trace and an MX trace: trace with one of SX and MX")))
+    @eval Base.$f(a::Traced, b::Traced) = mixed_traces()
 end
 
 # `floor`, `ceil` and `trunc` of a real number call `round` with a rounding mode.
@@ -186,13 +191,8 @@ end
 Base.hypot(a::Traced, b::Real) = hypot(promote(a, b)...)
 Base.hypot(a::Real, b::Traced) = hypot(promote(a, b)...)
 # A nested `hypot` has no derivative where its inner arguments are zero and the others are not.
-function Base.hypot(a::Traced{S}, b::Real, c::Real, rest::Real...) where {S<:Symbolic}
-    values = (a, b, c, rest...)
-    any(x -> x isa Traced && !(x isa Traced{S}), values) &&
-        throw(ArgumentError("hypot joins an SX trace and an MX trace: trace with one of SX and MX"))
-    # The square of a constant can overflow in the type of the constant.
-    Base.Math._hypot(map(x -> convert(Traced{S}, x), values))
-end
+Base.hypot(a::Traced{S}, b::Real, c::Real, rest::Real...) where {S<:Symbolic} =
+    Base.Math._hypot(map(x -> convert(Traced{S}, x), (a, b, c, rest...)))      # the square of a constant can overflow in the type of the constant
 # `hypot` of three or more values with a constant first comes here after the promotion. A method
 # of `hypot` for a traced value in any position would replace that of Base for plain numbers.
 Base.Math._hypot(values::Tuple{Traced{S},Traced{S},Traced{S},Vararg{Traced{S}}}) where {S<:Symbolic} = sqrt(sum(abs2, values))

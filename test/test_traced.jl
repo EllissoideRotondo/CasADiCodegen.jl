@@ -26,6 +26,16 @@ end
     @test_throws TypeError step_down(traced(SX.sym("x", 1)))
 end
 
+@testset "an operation on an SX trace and an MX trace throws" begin
+    a, b = only(traced(SX.sym("a"))), only(traced(MX.sym("b")))
+    operations = (+, ^, <, max, mod, copysign, vcat, (a, b) -> clamp(a, b, 1), (a, b) -> ifelse(a < 1, a, b), (a, b) -> (a < 1) & (b < 1),
+                  hypot, (a, b) -> hypot(a, 1, b), (a, b) -> hypot(1, a, b))
+    @testset "operation $i" for (i, f) in enumerate(operations)
+        @test_throws "joins an SX trace and an MX trace" f(a, b)
+        @test_throws "joins an SX trace and an MX trace" f(b, a)
+    end
+end
+
 @testset "min, max, clamp and ifelse trace without a branch" begin
     x = SX.sym("x", 1)
     t = only(traced(x))
@@ -142,8 +152,6 @@ end
         @test vec(slope) ≈ [u / f(u) * n for (f, n) in zip(fs, (1, 1, 2, 1, 1))]
         @test dual ≈ slope[1:3]
     end
-    other = only(traced((S === SX ? MX : SX).sym("y")))
-    @test_throws "hypot joins an SX trace and an MX trace" hypot(t, 1, other)
     # The square of each constant is too large for the type of the constant.
     large = CasadiFunction("large", [x], [untraced([hypot(t, 2^32, 0), hypot(t, 1f20, 0)])])
     @test build_function(large; expression = Val{false})[1]([3.0]) ≈ [hypot(3.0, 2.0^32), hypot(3.0, Float64(1f20))]
