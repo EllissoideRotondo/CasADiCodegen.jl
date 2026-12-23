@@ -14,6 +14,7 @@ derivatives, from a CasADi function or solver object, a `DaeBuilder`, a
 SciMLBase.ODEProblem(::CasADiCodegen.Function, ::AbstractVector{<:Real}, ::AbstractVector{<:Real})
 SciMLBase.ODEProblem(::CasADiCodegen.casadi.DaeBuilder, ::Union{Nothing,Tuple{Real,Real}})
 SciMLBase.ODEProblem(::CasADiCodegen.Models.System, ::Any, ::Tuple{Real,Real})
+SciMLBase.ODEProblem(::CasADiCodegen.Variational, ::AbstractVector{<:Real}, ::Tuple{Real,Real})
 SciMLBase.NonlinearProblem(::CasADiCodegen.Function, ::AbstractVector{<:Real}, ::AbstractVector{<:Real}...)
 SciMLBase.SDEProblem(::CasADiCodegen.Function, ::CasADiCodegen.Function, ::Any, ::Any)
 SciMLBase.DiscreteProblem(::CasADiCodegen.Function, ::Any, ::Any)

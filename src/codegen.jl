@@ -74,6 +74,7 @@ include("tools.jl")
 include("structure.jl")
 include("index_reduction.jl")
 include("rules.jl")
+include("variational.jl")
 include("cache.jl")
 
 end # module Codegen

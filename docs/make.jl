@@ -62,6 +62,7 @@ makedocs(;
             ],
             "Integrate, find roots and handle events" => [
                 "howto/integrators.md",
+                "howto/variational_equations.md",
                 "howto/events.md",
                 "howto/discontinuities.md",
                 "howto/rootfinders.md",

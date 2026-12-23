@@ -2345,6 +2345,48 @@ function SciMLBase.ODEProblem(sys::CasADiCodegen.Models.System, u0, tspan::Tuple
 end
 
 """
+    SciMLBase.ODEProblem(v::CasADiCodegen.Variational, x0, tspan, p = Float64[]; jac = false,
+                         paramjac = false, sparse = false, specialize = SciMLBase.FullSpecialize,
+                         chunk_size = nothing, split_above = nothing, optlevel = nothing, expand = true,
+                         cache = false, options...)
+
+Make the SciML problem of the variational equations `v`, from [`variational`](@ref CasADiCodegen.variational), with
+generated code for their right side.
+
+`x0` and `p` are the initial state and the parameters of the original equation; the initial
+derivatives are the identity for the states and zero for the parameters.
+[`variational_parts`](@ref CasADiCodegen.variational_parts) takes the parts from a state of the solution.
+
+The Jacobians of the equations are left out by default, since only an implicit solver calls
+them. For a stiff equation pass `jac = true`, and `sparse = true` with SparseArrays.jl
+loaded: most entries of the Jacobian are structural zeros.
+
+The keywords from `jac` to `cache` go to
+[`ODEFunction`](@ref SciMLBase.ODEFunction(::CasADiCodegen.Function)); the other `options`
+go to the problem.
+
+# Examples
+```julia
+using CasADiCodegen
+using OrdinaryDiffEqVerner: Vern9
+import SciMLBase
+x, p = SX.sym("x"), SX.sym("p")
+v = variational(CasadiFunction("f", [x, p], [p * x^2]); order = 2, parameters = true)
+problem = SciMLBase.ODEProblem(v, [0.5], (0.0, 0.8), [1.2])
+(; x, Phi, Psi) = variational_parts(v, solve(problem, Vern9()).u[end])
+```
+"""
+function SciMLBase.ODEProblem(v::CasADiCodegen.Variational, x0::AbstractVector{<:Real}, tspan::Tuple{Real,Real},
+                              p::AbstractVector{<:Real} = Float64[]; jac::Bool = false, paramjac::Bool = false, sparse::Bool = false,
+                              specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
+                              chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
+    count = casadi.n_in(v.f) == 1 ? 0 : casadi.numel_in(v.f, 1)
+    @requires length(p) == count "$(casadi.name(v.f)): the equations have $count parameters; got $(length(p)) values"
+    f = SciMLBase.ODEFunction(v.f; jac, paramjac, sparse, specialize, chunk_size, split_above, optlevel, expand, cache)
+    SciMLBase.ODEProblem(f, CasADiCodegen.variational_state(v, x0), float.(tspan), p; options...)
+end
+
+"""
     values_of(label, kind, symbols, given, defaults, observed) -> Vector{Float64}
 
 Return the values of the scalar `symbols` from `given`: a vector in their order, or pairs

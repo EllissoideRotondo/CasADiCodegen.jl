@@ -2,7 +2,8 @@
 
 This page and [SciML problems and functions](@ref) list the functions and types of
 CasADiCodegen.jl, grouped by task. The package exports `build_function`,
-`generate_julia`, `CasadiFunction`, `casadi_function` and `casadi`. The other names below
+`generate_julia`, `variational`, `variational_parts`, `CasadiFunction`, `casadi_function`
+and `casadi`. The other names below
 are public and need the prefix `CasADiCodegen.`. The exceptions are `callback`,
 `integrator` and `rootfinder`: they are front-end functions to which the package adds
 methods.
@@ -100,6 +101,15 @@ CasADiCodegen.linearization
 CasADiCodegen.linearization_function
 CasADiCodegen.block_triangular_form
 CasADiCodegen.reduce_index
+```
+
+## Derivatives of a solution by its initial state and parameters
+
+```@docs
+variational
+variational_parts
+CasADiCodegen.Variational
+CasADiCodegen.variational_state
 ```
 
 ## Find and smooth switches in a model

@@ -48,13 +48,13 @@ include("codegen.jl")
 using .Codegen: build_function, generate_julia, integrator, rootfinder, callback, instruction_histogram, nan_trace, differentiable, Solvers, Solver,
     Traced, traced, untraced, traced_function, block_triangular_form, linearization, linearization_function, reduce_index,
     initialization_problem, traced_problem, nonsmooth_operations, smooth_step, smooth_sign, smooth_abs, smooth_max, smooth_min,
-    smoothed, natural_continuation
+    smoothed, natural_continuation, Variational, variational, variational_state, variational_parts
 
 # The names that the manual documents with the prefix `CasADiCodegen.`.
-public Function, Models, Solver, Solvers, Traced, block_triangular_form, differentiable, initialization_problem,
+public Function, Models, Solver, Solvers, Traced, Variational, block_triangular_form, differentiable, initialization_problem,
     instruction_histogram, linearization, linearization_function, nan_trace, natural_continuation, nonsmooth_operations,
     reduce_index, smooth_abs, smooth_max, smooth_min, smooth_sign, smooth_step, smoothed, traced, traced_function,
-    traced_problem, untraced
+    traced_problem, untraced, variational_state
 
 include("models.jl")
 
@@ -121,7 +121,7 @@ keeps the `build_function` of this package unambiguous.
 """
 function casadi_function end
 
-export build_function, generate_julia, CasadiFunction, casadi_function, casadi, solve, integrator, rootfinder, callback,
+export build_function, generate_julia, variational, variational_parts, CasadiFunction, casadi_function, casadi, solve, integrator, rootfinder, callback,
     Callback, CodeGenerator, DM, MX, Opti, SX, Sparsity, StringDeserializer, StringSerializer, blockcat, bounded, casadi_deserialize,
     casadi_serialize, codegen, conic, cross, deserialization_context, det, diagcat, dot, encode, external, factory, generate,
     generate_dependencies, gradient, hessian, interpolant, jacobian, jtimes, minimize, mtimes, nlpsol, norm, pack, parameter,

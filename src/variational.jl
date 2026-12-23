@@ -1,0 +1,168 @@
+# Equations for the derivatives of a solution x(t) of x' = f(x, p, t) by its initial state
+# and by the parameters, integrated together with x.
+
+"""
+    Variational
+
+The variational equations of a differential equation; `variational` makes one.
+
+# Fields
+- `f`: the right side of the equations, a `CasADiCodegen.Function` with the arguments of
+  the original function, whose state is now the vector `z` of `variational_state`.
+- `states`, `parameters`: the ranges of the columns of `Phi`, and of the rows and columns
+  of `Psi`, that belong to the initial state and to the parameters; `parameters` is empty
+  if they are not included.
+- `order`: the largest order of the derivatives, 1 or 2.
+"""
+struct Variational
+    f::casadi.Function
+    states::UnitRange{Int}
+    parameters::UnitRange{Int}
+    order::Int
+end
+# One object for `variational_parts.(v, solution.u)`.
+Base.broadcastable(v::Variational) = Ref(v)
+directions(v::Variational) = length(v.states) + length(v.parameters)
+Base.show(io::IO, v::Variational) =
+    print(io, "the variational equations of order ", v.order, " \"", casadi.name(v.f), "\": ", length(v.states), " states, ",
+          length(v.parameters), " parameters, ", state_length(v), " equations")
+
+"The pairs `(j, k)`, `j <= k`, of the directions, in the order of the stored second derivatives."
+direction_pairs(m::Int) = [(j, k) for j in 1:m for k in j:m]
+state_length(n::Int, m::Int, order::Int) = n * (1 + m + (order == 2 ? m * (m + 1) ÷ 2 : 0))
+state_length(v::Variational) = state_length(length(v.states), directions(v), v.order)
+
+"""
+    variational(f::CasADiCodegen.Function; order = 1, parameters = false) -> Variational
+
+Return the equations of the derivatives of the solution of `x' = f(x, p, t)` by its
+initial state, together with those of `x`. `f` has the arguments `(x)`, `(x, p)` or
+`(x, p, t)` and one result, the derivative of the state.
+
+- With `order = 1` they are the equations of the state-transition matrix,
+  `Phi[i, j] = ∂x[i] / ∂x₀[j]`: `Φ' = A Φ` with `A = ∂f/∂x`.
+- With `order = 2` they add the second-order state-transition tensor,
+  `Psi[i, j, k] = ∂²x[i] / ∂x₀[j] ∂x₀[k]`: `Ψ' = A Ψ + f_xx[Φ, Φ]`. Only the entries with
+  `j <= k` are integrated, since the tensor is symmetric in `j` and `k`.
+- With `parameters = true` the parameters follow the states as directions: `Phi` has a
+  column, and `Psi` a row and a column, for each element of `p`.
+
+`SciMLBase.ODEProblem(v, x0, tspan, p)` makes a problem of the result `v`, and
+[`variational_parts`](@ref) takes `x`, `Phi` and `Psi` from one state of its solution, such
+as `solution.u[end]` or `solution(t)`. For other solvers, the field `f` is a function for
+[`build_function`](@ref) or [`generate_julia`](@ref), and
+[`variational_state`](@ref) makes its initial state.
+
+The equations hold where `f` is twice differentiable along the solution. They do not have
+the jumps of the derivatives at an event or at a switch of `f`.
+
+Throws an `ArgumentError` if `f` has another number of arguments or results, if its state
+or parameters are not a dense vector, if its result does not have the size of the state,
+if `order` is not 1 or 2, or if `parameters = true` for a function without parameters.
+
+# Examples
+```jldoctest
+julia> using CasADiCodegen
+
+julia> x, p = SX.sym("x"), SX.sym("p");
+
+julia> v = variational(CasadiFunction("f", [x, p], [p * x^2]); order = 2)
+the variational equations of order 2 "f_variational": 1 states, 0 parameters, 3 equations
+
+julia> z = CasADiCodegen.variational_state(v, [0.5])
+3-element Vector{Float64}:
+ 0.5
+ 1.0
+ 0.0
+
+julia> v.f(z, 3.0)
+DM([0.75, 3, 6])
+```
+"""
+function variational(f::casadi.Function; order::Integer = 1, parameters::Bool = false)
+    name, inputs = casadi.name(f), casadi.n_in(f)
+    isvector(sp) = casadi.is_dense(sp) && casadi.size2(sp) == 1
+    @requires 1 <= inputs <= 3 && casadi.n_out(f) == 1 "$name: the variational equations need a function (x), (x, p) or (x, p, t) with one result"
+    @requires order in (1, 2) "`order` must be 1 or 2; got $order"
+    @requires !parameters || inputs >= 2 "$name: `parameters = true` needs a function with a parameter argument"
+    @requires all(i -> isvector(casadi.sparsity_in(f, i)), 0:min(inputs, 2)-1) "$name: the state and the parameters must be dense vectors"
+    n = casadi.size1_in(f, 0)
+    @requires (casadi.size1_out(f, 0), casadi.size2_out(f, 0)) == (n, 1) "$name: the result must have the $n elements of the state"
+
+    # SX symbols for an SX function, so that its call gives expressions and not a call node.
+    T = casadi.is_a(f, "SXFunction") ? SX : MX
+    arguments = T[T.sym(casadi.name_in(f, i), casadi.sparsity_in(f, i)) for i in 0:inputs-1]
+    x, varied = arguments[1], arguments[1:(parameters ? 2 : 1)]
+    value = Front.densify(f(arguments...))
+    m = sum(casadi.size1, varied)
+    Φ = T.sym("Phi", n, m)
+    # The changes of the varied arguments per direction: those of the state are Φ, those of the parameters are constant.
+    change = parameters ? (Φ, T(casadi.DM([i + n == j ? 1.0 : 0.0 for i in 1:m-n, j in 1:m]))) : (Φ,)
+    along(e, columns) = sum(casadi.jtimes(e, a, c[:, columns]) for (a, c) in zip(varied, change))
+    first_order = along(value, 1:m)
+    states, results = T[x, casadi.vec(Φ)], T[value, casadi.vec(first_order)]
+    if order == 2
+        Ψ = T.sym("Psi", n, m * (m + 1) ÷ 2)
+        curvature = T[along(along(value, j:j), j:m) for j in 1:m]
+        push!(states, casadi.vec(Ψ))
+        push!(results, casadi.vec(casadi.jtimes(value, x, Ψ) + reduce(hcat, curvature)))
+    end
+    rest = arguments[2:end]
+    right = casadi.cse(Front.densify(reduce(vcat, results)))
+    given = [casadi.name_in(f, i) for i in 1:inputs-1]
+    free(s) = s in given ? free(s * "_v") : s
+    names, result = String[free("z"); given], [free("dz")]
+    # CasADi accepts no name with two underscores in a row.
+    label = rstrip(name, '_') * "_variational"
+    made = if T === SX
+        casadi.Function(label, T[reduce(vcat, states), rest...], T[right], names, result)
+    else
+        # An argument must be one symbol, so the parts of `z` go to a function of the separate symbols.
+        z = T.sym("z", state_length(n, m, Int(order)))
+        ends = cumsum(casadi.numel.(states))
+        parts = T[casadi.reshape(z[(e - casadi.numel(s) + 1):e], casadi.size1(s), casadi.size2(s)) for (s, e) in zip(states, ends)]
+        casadi.Function(label, T[z, rest...], T[only(casadi.substitute(T[right], states, parts))], names, result)
+    end
+    Variational(made, 1:n, n+1:m, order)
+end
+
+"""
+    variational_state(v::Variational, x0) -> Vector
+
+Return the initial state `z` of the equations `v` for the initial state `x0` of the
+original equation: `x0`, then the columns of `Phi`, which is the identity for the states and
+zero for the parameters, then `Psi = 0` as one column of length `n` per pair `(j, k)`, in the
+order `(1, 1), (1, 2), ..., (1, m), (2, 2), ...`.
+"""
+function variational_state(v::Variational, x0::AbstractVector)
+    @requires length(x0) == length(v.states) "the initial state must have $(length(v.states)) elements; got $(length(x0))"
+    z = zeros(float(eltype(x0)), state_length(v))
+    copyto!(z, x0)
+    for j in v.states
+        z[length(v.states) * j + j] = 1
+    end
+    z
+end
+
+"""
+    variational_parts(v::Variational, z) -> (; x, Phi) or (; x, Phi, Psi)
+
+Return the parts of one state `z` of the equations `v` as new arrays: the state `x`, a
+vector of `n` elements; the matrix `Phi` of size `(n, m)`, with a column per direction; and
+for `order = 2` the tensor `Psi` of size `(n, m, m)`, with both of each pair of equal
+entries. `v.states` and `v.parameters` are the ranges of the directions, so that
+`Phi[:, v.states]` is the state-transition matrix and `Phi[:, v.parameters]` holds the
+derivatives by the parameters. For the saved states of a solution, call
+`variational_parts.(v, solution.u)`.
+"""
+function variational_parts(v::Variational, z::AbstractVector{<:Number})
+    n, m = length(v.states), directions(v)
+    @requires length(z) == state_length(v) "the state must have $(state_length(v)) elements; got $(length(z))"
+    x, Phi = z[1:n], reshape(z[n+1:n+n*m], n, m)
+    v.order == 1 && return (; x, Phi)
+    Psi = similar(z, n, m, m)
+    for (c, (j, k)) in enumerate(direction_pairs(m)), i in 1:n
+        Psi[i, j, k] = Psi[i, k, j] = z[n * (m + c) + i]
+    end
+    (; x, Phi, Psi)
+end
