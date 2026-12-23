@@ -1229,8 +1229,8 @@ function forward_columns(f::casadi.Function, inputs::Vector{MX}, results::Vector
     slope(value) = reduce(+, (casadi.jtimes(value, inputs[i], seeds[i]) for i in eachindex(inputs) if casadi.nnz(casadi.sparsity(inputs[i])) > 0);
                           init = MX(casadi.DM(zeros(size(value)...))))
     name = casadi.name(f)
-    value_function = casadi.Function(name * "_value", inputs, results)
-    slope_function = casadi.Function(name * "_slope", MX[inputs; seeds], MX[slope(r) for r in results])
+    value_function = casadi.Function(derived_name(name, "_value"), inputs, results)
+    slope_function = casadi.Function(derived_name(name, "_slope"), MX[inputs; seeds], MX[slope(r) for r in results])
     actual = MX[MX.sym(casadi.name_in(f, i), casadi.sparsity_in(f, i)) for i in 0:casadi.n_in(f)-1]
     width = 1 + directions
     # Direction `d` of an input, with `d = 0` for the values: one column of each group of `width` columns.
@@ -1354,7 +1354,7 @@ function fixed_step_function(f::casadi.Function)
             slopes = as_list(casadi.call(forward, MX[point; next; MX(1, 0); MX(1, 0); seeds(xs, nx1); seeds(vs, nv1); seeds(p, np1); seeds(u, nu1)], false, true))
             next = MX[vertcat(MX[casadi.vec(next[o]), casadi.vec(slopes[o])]) for o in 1:3]
         end
-        casadi.Function("$(casadi.name(f))_step", MX[state, t, h, p, u], MX[vertcat(MX[casadi.vec(next[1]), casadi.vec(next[2]), qs + casadi.vec(next[3])])])
+        casadi.Function(derived_name(casadi.name(f), "_step"), MX[state, t, h, p, u], MX[vertcat(MX[casadi.vec(next[1]), casadi.vec(next[2]), qs + casadi.vec(next[3])])])
     end
     loops = Dict{Int,casadi.Function}()
     for (k, t_next) in enumerate(times)

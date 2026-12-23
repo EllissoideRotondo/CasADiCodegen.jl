@@ -1,7 +1,7 @@
 # CasADi functions with rules for ChainRulesCore.jl, so that an automatic
 # differentiation of Julia code takes the derivatives that CasADi generates.
 # The Jacobians of CasADi are the oracle.
-import ChainRulesCore
+import ChainRulesCore, LinearAlgebra
 using ChainRulesCore: NoTangent, ZeroTangent, Tangent, frule, rrule
 
 @testset "a function with rules" begin
@@ -50,4 +50,44 @@ end
     @test isempty(g.derivatives)
     forward = CasADiCodegen.Codegen.directional(g, :pushforward)
     @test CasADiCodegen.Codegen.directional(g, :pushforward) === forward && collect(keys(g.derivatives)) == [:pushforward]
+end
+
+@testset "a disabled derivative is refused, not taken as zero" begin
+    @testset "$S" for S in (SX, MX)
+        x, p = S.sym("x", 2), S.sym("p", 2)
+        for (options, message) in (("is_diff_in" => [true, false]) => "by \"p\"", ("is_diff_out" => [true, false]) => "of \"z\"")
+            f = casadi.Function("f", S[x, p], S[x .* p, x + p], ["x", "p"], ["y", "z"], Dict(options))
+            g = CasADiCodegen.differentiable(f)
+            value, back = rrule(g, [1.0, 2.0], [3.0, 4.0])
+            @test value == ([3.0, 8.0], [4.0, 6.0])
+            @test_throws message back(Tangent{typeof(value)}([1.0, 1.0], [0.0, 0.0]))
+            @test_throws message frule((NoTangent(), [1.0, 0.0], [0.0, 0.0]), g, [1.0, 2.0], [3.0, 4.0])
+        end
+    end
+end
+
+@testset "a cotangent has the shape and the structure of its argument" begin
+    x, A = SX.sym("x", 2), SX.sym("A", 2, 2)
+    f = CasadiFunction("f", [x, A], [casadi.mtimes(A, x)])
+    seed = [1.0, -2.0]
+    for options in ((;), (; vector_columns = false)), xv in ([3.0, 5.0], [3.0; 5.0;;], [3.0 5.0], Float32[3, 5], [3, 5])
+        Av = [1.0 2.0; 2.0 7.0]
+        _, xbar, Abar = rrule(CasADiCodegen.differentiable(f; options...), xv, Av)[2](seed)
+        @test size(xbar) == size(xv) && eltype(xbar) == float(eltype(xv))
+        @test vec(xbar) ≈ Av' * seed && Abar ≈ seed * vec(xv)'
+    end
+    g = CasADiCodegen.differentiable(f)
+    full = seed * [3.0, 5.0]'
+    @test rrule(g, [3.0, 5.0], LinearAlgebra.Diagonal([1.0, 2.0]))[2](seed)[3] == LinearAlgebra.Diagonal(full)
+    @test rrule(g, [3.0, 5.0], LinearAlgebra.Symmetric([1.0 2.0; 2.0 7.0]))[2](seed)[3] ≈ (full + full') / 2
+    s = SX.sym("s")
+    square = CasADiCodegen.differentiable(CasadiFunction("square", [s], [s^2]))
+    @test rrule(square, 3.0)[2]([1.0])[2] === 6.0
+end
+
+@testset "the rules of a function whose name ends with an underscore" begin
+    x = SX.sym("x", 2)
+    g = CasADiCodegen.differentiable(CasadiFunction("model_", [x], [x .^ 2]))
+    @test rrule(g, [1.0, 2.0])[2]([1.0, 1.0])[2] == [2.0, 4.0]
+    @test frule((NoTangent(), [1.0, 1.0]), g, [1.0, 2.0])[2] == [2.0, 4.0]
 end

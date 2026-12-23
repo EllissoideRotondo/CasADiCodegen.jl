@@ -31,7 +31,9 @@ out-of-place function of [`build_function`](@ref) does. The `options` go to
 `build_function`.
 
 The rules load with ChainRulesCore.jl. The code of each derivative is generated at its
-first use. See [Use the generated derivatives from an AD package](@ref).
+first use, which throws an `ArgumentError` if the option `is_diff_in` or `is_diff_out` of `f`
+disables a derivative. The reverse rule returns the derivative by an argument in the shape and
+the structure of that argument. See [Use the generated derivatives from an AD package](@ref).
 
 # Examples
 ```jldoctest
@@ -53,6 +55,23 @@ differentiable(f::casadi.Function; options...) =
     Differentiable(f, build_function(f; expression = Val{false}, options...)[1], values(options), Dict{Symbol,Any}(), ReentrantLock())
 
 """
+    check_all_differentiable(f)
+
+Throw an `ArgumentError` if the option `is_diff_in` or `is_diff_out` of `f` disables the
+derivatives by an argument or of a result. CasADi takes such a derivative as zero, without
+an error.
+"""
+function check_all_differentiable(f::casadi.Function)
+    rules = "the rules of \"$(casadi.name(f))\""
+    for i in 0:casadi.n_in(f)-1
+        @requires casadi.is_diff_in(f, i) "$rules: the option `is_diff_in` disables the derivatives by \"$(casadi.name_in(f, i))\""
+    end
+    for o in 0:casadi.n_out(f)-1
+        @requires casadi.is_diff_out(f, o) "$rules: the option `is_diff_out` disables the derivatives of \"$(casadi.name_out(f, o))\""
+    end
+end
+
+"""
     directional(d, kind) -> Julia function
 
 Return the generated out-of-place function of a product with the Jacobian of `d`.
@@ -64,6 +83,7 @@ Return the generated out-of-place function of a product with the Jacobian of `d`
 """
 function directional(d::Differentiable, kind::Symbol)
     @requires kind in (:pushforward, :pullback) "the kind of a derivative must be :pushforward or :pullback; got $kind"
+    check_all_differentiable(d.f)
     lock(d.lock) do
         get!(d.derivatives, kind) do
             f = d.f
@@ -71,11 +91,11 @@ function directional(d::Differentiable, kind::Symbol)
             y = as_list(f(x...))
             g = if kind === :pushforward
                 changes = [MX.sym("d_" * casadi.name_in(f, i), casadi.sparsity_in(f, i)) for i in 0:casadi.n_in(f)-1]
-                Front.Function(casadi.name(f) * "_pushforward", MX[x; changes],
+                Front.Function(derived_name(casadi.name(f), "_pushforward"), MX[x; changes],
                                MX[y; [reduce(+, [Front.jtimes(r, a, da, false) for (a, da) in zip(x, changes)]) for r in y]])
             else
                 seeds = [MX.sym("adj_" * casadi.name_out(f, o), casadi.sparsity_out(f, o)) for o in 0:casadi.n_out(f)-1]
-                Front.Function(casadi.name(f) * "_pullback", MX[x; seeds],
+                Front.Function(derived_name(casadi.name(f), "_pullback"), MX[x; seeds],
                                [reduce(+, [Front.jtimes(r, a, seed, true) for (r, seed) in zip(y, seeds)]) for a in x])
             end
             build_function(g; expression = Val{false}, d.options...)[1]

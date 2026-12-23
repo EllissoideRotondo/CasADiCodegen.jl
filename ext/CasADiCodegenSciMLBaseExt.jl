@@ -2295,7 +2295,7 @@ function SciMLBase.ODEProblem(dae::casadi.DaeBuilder, tspan::Union{Nothing,Tuple
     @requires casadi.nzero(dae) == 0 "$label: a model with when equations is not supported"
     span = tspan === nothing ? (casadi.start_time(dae), casadi.stop_time(dae)) : tspan
     @requires all(isfinite, span) "$label: give the time span, or set the start and stop times of the DaeBuilder"
-    g = casadi.create(dae, "$(name)_dae", ["x", "z", "p", "u", "t"], ["ode", "alg"])
+    g = casadi.create(dae, G.derived_name(name, "_dae"), ["x", "z", "p", "u", "t"], ["ode", "alg"])
     nx, nz, np, nu = (casadi.nnz_in(g, i) for i in 0:3)
     state, parameters, t = CasADiCodegen.MX.sym("u", nx + nz), CasADiCodegen.MX.sym("p", np + nu), CasADiCodegen.MX.sym("t")
     # A model that does not use the time has a time of no element.

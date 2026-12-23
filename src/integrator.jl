@@ -503,7 +503,7 @@ function ode_event(name::AbstractString, dae, make_solver, make_event; adjoint::
     @requires events >= 1 "integrator \"$name\": the number of events must be 1 or more; got $events"
     @requires 0 <= switching <= size(dae["zero"], 1) && (switching == 0) == (switches == 0) && switches >= 0 &&
               (guard === nothing || switching > 0) "integrator \"$name\": switching, switches and guard go together"
-    arc = ode_integrator(name * "_arc", Dict{String,Any}(key => value for (key, value) in dae if !(key in ("zero", "transition"))), make_solver; adjoint, mass,
+    arc = ode_integrator(derived_name(name, "_arc"), Dict{String,Any}(key => value for (key, value) in dae if !(key in ("zero", "transition"))), make_solver; adjoint, mass,
                          nonsmooth = :ignore)
     x, has_p, has_quad = dae["x"], haskey(dae, "p"), haskey(dae, "quad")
     symbol = typeof(x).sym
@@ -528,8 +528,8 @@ function ode_event(name::AbstractString, dae, make_solver, make_event; adjoint::
     # input moves, so CasADi gives it no derivatives; a missing event is the root of te - tf.
     residual = vertcat([exact && switching == 0 ? chosen : casadi.if_else(casadi.eq(place, Front.MX(0.0)), te - tf, chosen), place - casadi.floor(place + Front.MX(0.5))])
     # Inline, so that the calls of the integrator are at the top level of the graph of the user.
-    residual_function = Front.Function(name * "_zero", [z, x0, q..., t0, tf], [residual], Dict("always_inline" => true))
-    event_time = implicit_function(name * "_time", residual_function, find)
+    residual_function = Front.Function(derived_name(name, "_zero"), [z, x0, q..., t0, tf], [residual], Dict("always_inline" => true))
+    event_time = implicit_function(derived_name(name, "_time"), residual_function, find)
     jump = haskey(dae, "transition") ? Front.Function("transition", [x, p, t], [Front.densify(dae["transition"])]) : nothing
     state, start, times, places = x0, t0, Front.MX[], Front.MX[]
     sums = Front.MX[]
@@ -788,7 +788,7 @@ function integration(name::AbstractString, dae, free::Bool, make_solver, tail::V
         has_p && (augmented["p"] = p)
         # Each column of a sensitivity matrix has the mass of the state.
         longer_mass = isempty(mass) ? mass : repeat(mass, 1 + given + columns)
-        integration(name * "_s", augmented, free, make_solver, longer; mass = longer_mass, grid)
+        integration(derived_name(name, "_s"), augmented, free, make_solver, longer; mass = longer_mass, grid)
     end
 
     made = Ref{Any}(nothing)
@@ -820,7 +820,7 @@ function integration(name::AbstractString, dae, free::Bool, make_solver, tail::V
         columns > 0 && push!(rates, -Front.jtimes(ode, p, l, true)[1:columns])
         equations = Dict("x" => vertcat([x, l, sums][1:length(rates)]), "p" => p, "t" => t, "ode" => vertcat(rates))
         # The derivatives of that integrator are forward sensitivities, so that the chain of integrators ends.
-        backward = integration(name * "_a", equations, true, make_solver, zeros(columns); mass = isempty(mass) ? mass : [mass; mass; ones(columns)])
+        backward = integration(derived_name(name, "_a"), equations, true, make_solver, zeros(columns); mass = isempty(mass) ? mass : [mass; mass; ones(columns)])
         x0, q, xf, seed = Front.MX.sym("x0", given), Front.MX.sym("p", m), Front.MX.sym("xf", n), Front.MX.sym("adj_xf", n)
         returned = vertcat([q[1:own], q[own+2], q[own+1]])       # the parameters with the two times exchanged
         at_end(value) = Front.Function("at_end", [x, p, t], [Front.densify(value)])(xf, q, q[own+2] - q[own+1])
@@ -901,7 +901,7 @@ function grid_reverse(name::AbstractString, x, p, t, ode, has_p::Bool, n::Int, g
     end
 
     shapes_in = Tuple{Vararg{Int}}[(given,), (m,), (nN,), (nN,)][has_p ? (1:4) : [1, 3, 4]]
-    call = JuliaCall(String(name) * "_a", run, length(shapes_in), shapes_in, [(nout,)], map(prod, shapes_in), [nout])
+    call = JuliaCall(derived_name(String(name), "_a"), run, length(shapes_in), shapes_in, [(nout,)], map(prod, shapes_in), [nout])
     F = recorded_function(SymbolicCallback(call, run, jacobian))
     x0, q, X, seed = symbols()
     r = F(arguments(x0, q, X, seed)...)

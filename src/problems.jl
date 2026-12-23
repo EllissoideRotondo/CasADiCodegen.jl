@@ -241,7 +241,7 @@ function right_side(model)
     end
     du = vertcat(reduce(vcat, parts))
     @ensures size(du, 1) == size(u, 1) "the equations of integrator \"$(model.name)\" must give one number per state"
-    Front.Function((model.name::String) * "_rhs", [u, p, t], [du])
+    Front.Function(derived_name(model.name::String, "_rhs"), [u, p, t], [du])
 end
 
 """
@@ -326,7 +326,7 @@ function event_functions(model, transition)
     u, p, t = MX.sym("u", model.nx + model.nz + model.nq), MX.sym("p", model.np + model.nu), MX.sym("t")
     i, z = MX.sym("index"), MX.sym("z", model.nz)
     known = nz1 == 0 ? MX[] : MX[consistent]
-    core = Front.Function(model.name * "_jump", MX[time; point[2:5]; index; reduce(vcat, seeds; init = MX[]); known], MX[vertcat(results); shifts])
+    core = Front.Function(derived_name(model.name, "_jump"), MX[time; point[2:5]; index; reduce(vcat, seeds; init = MX[]); known], MX[vertcat(results); shifts])
     at = model_block(model, u, p, 0)
     called = as_list(casadi.call(core, MX[t; at; i; reduce(vcat, (model_block(model, u, p, k) for k in 1:directions); init = MX[]);
                                      nz1 == 0 ? MX[] : MX[piece(z, 0, casadi.sparsity_in(dae, 2))]], false, false))
@@ -338,8 +338,8 @@ function event_functions(model, transition)
     moved_sums = directions == 0 || nq1 == 0 ? quadratures :
                  vertcat(MX[part(quadratures, 0, nq1); [part(quadratures, k * nq1, nq1) + called[1+k] for k in 1:directions]])
     zero_values = evaluate(MX[casadi.nnz_in(dae, 0) == 0 ? MX(casadi.sparsity_in(dae, 0)) : t; at])[4]
-    (; zero = Front.Function(model.name * "_zero", [u, p, t], [zero_values]),
-       jump = Front.Function(model.name * "_after", [u, p, t, i, z], [vertcat(MX[x_part, x_dirs, z_part, z_dirs, moved_sums])]))
+    (; zero = Front.Function(derived_name(model.name, "_zero"), [u, p, t], [zero_values]),
+       jump = Front.Function(derived_name(model.name, "_after"), [u, p, t, i, z], [vertcat(MX[x_part, x_dirs, z_part, z_dirs, moved_sums])]))
 end
 
 """
@@ -377,7 +377,7 @@ function residual_function(model)
     end
     residual = column_of(as_list(casadi.call(oracle, arguments, false, false))[model.iout+1])
     @ensures size(residual, 1) == model.n "the residual of rootfinder \"$(model.name)\" must have the size of the unknown"
-    Front.Function(model.name * "_residual", [u, p], [residual])
+    Front.Function(derived_name(model.name, "_residual"), [u, p], [residual])
 end
 
 """
@@ -439,7 +439,7 @@ function solver_integrator(callee::casadi.Function)
     m > 0 && (equations["p"] = parameters)
     mass = model.nz == 0 ? Float64[] : [ones(model.nx); zeros(model.nz); ones(model.nq)]
     options = (; model.tolerances..., solver.options...)
-    arc = integrator(casadi.name(callee) * "_arc", solver.alg, equations; adjoint = nadj > 0, mass, nonsmooth = :ignore, options...)
+    arc = integrator(derived_name(casadi.name(callee), "_arc"), solver.alg, equations; adjoint = nadj > 0, mass, nonsmooth = :ignore, options...)
     inputs = MX[MX.sym(casadi.name_in(callee, i), casadi.size1_in(callee, i), casadi.size2_in(callee, i) ÷ (1 + outer)) for i in 0:casadi.n_in(callee)-1]
     outer == 0 && nadj == 0 && (inputs = input_symbols(callee))
     dense(i) = casadi.vec(casadi.densify(inputs[i]))
@@ -480,7 +480,7 @@ function emitted_right_side(model)
     rows = findall(iszero, mass)
     u, p, t = MX.sym("u", length(mass)), MX.sym("p", model.np + model.nu), MX.sym("t")
     by_all = casadi.jacobian(vertcat(MX[rhs(u, p, t)[r] for r in rows]), u)
-    slope = Front.Function(model.name * "_slope", [u, p, t], [casadi.densify(horzcat(MX[by_all[:, r] for r in rows]))])
+    slope = Front.Function(derived_name(model.name, "_slope"), [u, p, t], [casadi.densify(horzcat(MX[by_all[:, r] for r in rows]))])
     RightSide(emitted(rhs), mass, emitted(slope))
 end
 
@@ -502,7 +502,7 @@ function solver_events(callee::casadi.Function, model, solver)
     problem = (; model.t0, model.times, n, model.np, model.nu, model.events, max_events = serial_value(serial_bytes(callee), "Integrator::max_events"))
     run = event_integrator(model.name, solver.alg, emitted_right_side(model), emitted(events.zero), emitted(events.jump), problem,
                            (; model.tolerances..., solver.options...))
-    found = julia_function(run, model.name * "_events", 3, Tuple{Vararg{Int}}[(n,), (model.np,), (model.nu * nt,)], Tuple{Vararg{Int}}[(n * nt,)], nothing)
+    found = julia_function(run, derived_name(model.name, "_events"), 3, Tuple{Vararg{Int}}[(n,), (model.np,), (model.nu * nt,)], Tuple{Vararg{Int}}[(n * nt,)], nothing)
     inputs = input_symbols(callee)
     dense(i) = casadi.vec(casadi.densify(inputs[i]))
     path = found(vertcat(MX[dense(1), dense(2), MX(casadi.DM(zeros(model.nq)))]), dense(3), dense(4))
@@ -522,7 +522,7 @@ function solver_rootfinder(callee::casadi.Function)
     solver = selected_solver(callee, casadi.class_name(callee) == "Newton" ? :none : :nonlinear)
     solver === nothing && return nothing
     model = rootfinder_model(callee)
-    finder = rootfinder(model.name * "_root", solver.alg, residual_function(model); solver.options...)
+    finder = rootfinder(derived_name(model.name, "_root"), solver.alg, residual_function(model); solver.options...)
     inputs = input_symbols(callee)
     others = vertcat(MX[nonzero_column(inputs[i+1]) for i in 0:length(inputs)-1 if i != model.iin])
     root = finder(nonzero_column(inputs[model.iin+1]), others)
@@ -601,7 +601,7 @@ function optimization_functions(model; hessians::Bool = true)
     value(f) = column_of(as_list(casadi.call(f, arguments, false, false))[1])
     cost, cons = value(model.objective), value(model.constraints)
     function emitted(name, results)
-        g = Front.Function(model.name * "_" * name, [x, p], map(casadi.densify, results))
+        g = Front.Function(derived_name(model.name, "_" * name), [x, p], map(casadi.densify, results))
         Emitted(build_function(g; nonzeros = true, expression = Val{false}), g, :nonzeros)
     end
     hessian(value) = first(Front.hessian(value, x))
@@ -627,8 +627,8 @@ function conic_model(S::casadi.Function)
     nh, na = casadi.nnz(hs), casadi.nnz(as)
     x, p = MX.sym("x", nx), MX.sym("p", nh + nx + na)
     H, g, A = piece(p, 0, hs), piece(p, nh, casadi.sparsity_in(S, 1)), piece(p, nh + nx, as)
-    objective = Front.Function(name * "_f", [x, p], [casadi.bilin(H, x, x) / 2 + casadi.dot(g, x)])
-    constraints = Front.Function(name * "_g", [x, p], [casadi.densify(casadi.mtimes(A, x))])
+    objective = Front.Function(derived_name(name, "_f"), [x, p], [casadi.bilin(H, x, x) / 2 + casadi.dot(g, x)])
+    constraints = Front.Function(derived_name(name, "_g"), [x, p], [casadi.densify(casadi.mtimes(A, x))])
     (; name, objective, constraints, nx, np = nh + nx + na, ng = casadi.size1(as))
 end
 
@@ -666,7 +666,7 @@ function solver_conic(callee::casadi.Function)
     solve = optimizer(model.name, solver.alg, optimization_functions(model; hessians = needs_hessians(solver.alg)), (nx, np, ng),
                       solver.options)
     shapes_in, shapes_out = Tuple{Vararg{Int}}[(nx,), (np,), (nx,), (nx,), (ng,), (ng,)], Tuple{Vararg{Int}}[(nx,), (nx,), (ng,)]
-    found = julia_function(solve, model.name * "_solve", 6, shapes_in, shapes_out, nothing)
+    found = julia_function(solve, derived_name(model.name, "_solve"), 6, shapes_in, shapes_out, nothing)
     inputs = input_symbols(callee)
     h, g, a, lba, uba, lbx, ubx, x0 = inputs[1:8]
     data = vertcat(MX[nonzero_column(h), column_of(g), nonzero_column(a)])
@@ -687,7 +687,7 @@ function solver_optimization(callee::casadi.Function)
     solve = optimizer(model.name, solver.alg, optimization_functions(model; hessians = needs_hessians(solver.alg)), (nx, np, ng),
                       solver.options)
     shapes_in, shapes_out = Tuple{Vararg{Int}}[(nx,), (np,), (nx,), (nx,), (ng,), (ng,)], Tuple{Vararg{Int}}[(nx,), (nx,), (ng,)]
-    found = julia_function(solve, model.name * "_solve", 6, shapes_in, shapes_out, nothing)
+    found = julia_function(solve, derived_name(model.name, "_solve"), 6, shapes_in, shapes_out, nothing)
     inputs = input_symbols(callee)
     x, lam_x, lam_g = found(map(column_of, inputs[1:6])...)
     at = MX[x, inputs[2]]
@@ -695,7 +695,7 @@ function solver_optimization(callee::casadi.Function)
     # The multipliers of the parameters are the gradient of the Lagrange function by them.
     w, q, mu = MX.sym("x", nx), MX.sym("p", np), MX.sym("mu", ng)
     lagrange = column_of(model.objective(w, q)) + (ng == 0 ? 0 : casadi.dot(mu, column_of(model.constraints(w, q))))
-    by_parameters = Front.Function(model.name * "_lam_p", [w, q, mu], [casadi.densify(casadi.gradient(lagrange, q))])
+    by_parameters = Front.Function(derived_name(model.name, "_lam_p"), [w, q, mu], [casadi.densify(casadi.gradient(lagrange, q))])
     results = MX[x, cost, cons, lam_x, lam_g, by_parameters(x, inputs[2], lam_g)]
     replaced = same_interface(callee, inputs, MX[casadi.project(casadi.reshape(column_of(results[o+1]), casadi.size1_out(callee, o), casadi.size2_out(callee, o)), casadi.sparsity_out(callee, o)) for o in 0:5])
     @ensures all(sparsity_tuple(casadi.sparsity_out(replaced, o)) == sparsity_tuple(casadi.sparsity_out(callee, o)) for o in 0:casadi.n_out(callee)-1) "the replacement of $label must have its results"

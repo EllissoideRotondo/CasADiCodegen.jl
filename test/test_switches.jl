@@ -279,6 +279,10 @@ end
     point = ([0.2, -0.1], 0.3, 0.1)
     @test reduce(vcat, casadi_eval(g, point...)) ≈ reduce(vcat, casadi_eval(expanded, point...)) rtol = 1e-14
     @test isempty(CasADiCodegen.nonsmooth_operations(g))
+    # CasADi accepts no two underscores in a row, in the name of `f` or of a function that it calls.
+    a = SX.sym("a")
+    named = CasADiCodegen.Function("f_", [p], [CasADiCodegen.Function("inner_", [a], [sign(a)])(p)])
+    @test casadi.name(smoothed(named)) == "f_smoothed"
     # The expression form of MX.
     w = MX.sym("w")
     @test evaluated([x, w], [smoothed(abs(x[1]), w)], [0.2, 0.0], 0.1) ≈ [0.2 * tanh(2)] rtol = 1e-14

@@ -285,7 +285,7 @@ end
     # te = t0 + (v0 + sqrt(v0^2 + 2 g h0)) / g, and the quadrature of v is then -h0.
     x, g, t = SX.sym("x", 2), SX.sym("g", 1), SX.sym("t")
     fall = Dict("x" => x, "p" => g, "ode" => vcat(x[2], -g[1]), "zero" => x[1], "quad" => x[2])
-    F = integrator("fall", Vern9(), fall; TIGHT...)
+    F = integrator("fall_", Vern9(), fall; TIGHT...)
     @test [casadi.name_in(F, j) for j in 0:3] == ["x0", "p", "t0", "tf"]
     @test [casadi.name_out(F, j) for j in 0:2] == ["xf", "qf", "te"]
     landing(v) = v[4] + (v[2] + sqrt(v[2]^2 + 2 * v[3] * v[1])) / v[3]          # v = (h0, v0, g, t0)
@@ -306,7 +306,7 @@ end
     @test closeto(casadi_eval(f, [10.0, 3.0], [9.81], 0.5, 20.0), expected, 1e-8)
     # No event before the final time: the error names the integrator.
     err = try ode_emitted(f, ([10.0, 3.0], [9.81], [0.5], [0.6])); nothing catch e; e end
-    @test err isa ErrorException && occursin("integrator \"fall\"", err.msg) && occursin("no event", err.msg)
+    @test err isa ErrorException && occursin("integrator \"fall_\"", err.msg) && occursin("no event", err.msg)
 
     # A start on the event surface: from one apsis of an orbit, where the radial speed is zero,
     # to the next one, half a period later. No parameter in the call when the model has none.
@@ -544,7 +544,7 @@ end
     g = CasADiCodegen.Function("fixed", [x0, q], [cost, gradient(cost, x0), gradient(cost, q)])
     @test closeto(ode_emitted(g, point[1:2]), reference[1:3], 1e-9)
     y = SX.sym("y", 2)
-    plain = integrator("AP", Vern9(), Dict("x" => y, "ode" => vcat(y[2], -y[1])), 0.0, 1.0; adjoint = true, TIGHT...)
+    plain = integrator("AP_", Vern9(), Dict("x" => y, "ode" => vcat(y[2], -y[1])), 0.0, 1.0; adjoint = true, TIGHT...)
     turned = plain(x0)
     h = CasADiCodegen.Function("plain", [x0], [gradient(turned[1] + 2 * turned[2], x0)])
     @test closeto(ode_emitted(h, point[1:1]), [[cos(1.0) - 2 * sin(1.0), sin(1.0) + 2 * cos(1.0)]], 1e-10)

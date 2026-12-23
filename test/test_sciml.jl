@@ -427,7 +427,7 @@ end
     CC.set_stop_time(dae, 2.0)
     @test SciMLBase.ODEProblem(dae).tspan == (0.0, 2.0)
     # Regression: a constant without a value made the right side NaN with no error.
-    decay = CC.DaeBuilder("decay")
+    decay = CC.DaeBuilder("decay_")
     y, c = CC.add(decay, "y", "local", "continuous"), CC.add(decay, "c", "local", "constant")
     CC.eq(decay, CC.der(decay, y), c - y)
     @test_throws "give each constant its value" SciMLBase.ODEProblem(decay, (0.0, 1.0))

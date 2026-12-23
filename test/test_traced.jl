@@ -169,6 +169,15 @@ end
     end
 end
 
+@testset "the smallest integer of a type as an exponent" begin
+    @testset "$S $T" for S in (SX, MX), T in (Int8, Int64, Int128)
+        x = S.sym("x", 1)
+        n = typemin(T)
+        g, _ = build_function(CasadiFunction("f", [x], [untraced([only(traced(x))^n])]); expression = Val{false})
+        @test [only(g([v])) for v in (0.5, 0.99, 1.0, 2.0)] ≈ [v^float(n) for v in (0.5, 0.99, 1.0, 2.0)] rtol = 1e-12
+    end
+end
+
 @testset "scalar functions with plain numbers, and the tests of a floating-point value" begin
     fs = (deg2rad, rad2deg, exp2, exp10, mod2pi, x -> copysign(2.0, x), x -> copysign(2, x), x -> copysign(x, -1.0), x -> flipsign(x, -1.0),
           x -> flipsign(3.0, x), x -> hypot(x, 2.0), x -> hypot(2, x), x -> hypot(x, 2.0, x), x -> ifelse(signbit(x), 1.0, 2.0),

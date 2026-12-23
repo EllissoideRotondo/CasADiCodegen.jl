@@ -42,3 +42,10 @@ dx, dp = Zygote.gradient((x, p) -> sum(abs2, d(x, p)), x0, p0)
 ```
 
 The code of each rule is generated at its first use, so that call is slower.
+
+Each gradient has the shape and the structure of its argument: a matrix with one column for
+a matrix with one column, and a `Diagonal` for a `Diagonal`.
+
+Make the function without the options `is_diff_in` and `is_diff_out` that disable a
+derivative. The rules need the derivatives of all results by all arguments, and throw an
+`ArgumentError` if one is disabled, because CasADi would give zero for it.

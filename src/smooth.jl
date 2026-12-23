@@ -398,7 +398,7 @@ function smooth_call(node::MX, flags::Vector{UInt8}, width::MX, s::Smoothing; ar
         results = [reduce(|, (b[3][j] for b in branches); init = flags[1] & (SELECTED | SOFT)) & (SELECTED | SOFT) for j in 1:n]
         any(b -> b[2], branches) || return nothing, results
         @requires default !== nothing && all(!isnothing, cases) "smoothed: switch \"$(casadi.name(callee))\" has a branch that is not a function"
-        switch = casadi.conditional(casadi.Function, casadi.name(callee) * "_smoothed", casadi.Function[b[1] for b in cases], default[1])
+        switch = casadi.conditional(casadi.Function, derived_name(casadi.name(callee), "_smoothed"), casadi.Function[b[1] for b in cases], default[1])
         as_list(casadi.call(switch, [arguments..., width], false, false)), results
     else
         if class in ("LinearInterpolant", "LinearInterpolantJac")
@@ -420,7 +420,7 @@ function smoothed_callee(g::casadi.Function, flags::Vector{UInt8}, s::Smoothing)
     key = (casadi.__hash__(g), flags)
     # The table keeps `g`, since CasADi gives the identity of a freed function to a later one.
     haskey(s.callees, key) && return s.callees[key][1]
-    entry = transformed_function(g, flags, s, casadi.name(g) * "_smoothed", "width")
+    entry = transformed_function(g, flags, s, derived_name(casadi.name(g), "_smoothed"), "width")
     s.callees[key] = (entry, g)
     entry
 end
@@ -478,7 +478,7 @@ end
 Rewrite each switch of an SX or MX function or expression into its smooth form of width
 `width`, with the forms of [`smooth_step`](@ref) of the kind `kind`.
 
-The function form returns a function named `casadi.name(f) * "_smoothed"`, with the inputs
+The function form returns a function with the name of `f` followed by `_smoothed`, the inputs
 and outputs of `f` and one more scalar input named `input`, the width, at the end. The
 expression form returns an expression in the symbols of `ex` and `width`; it suits a model
 dictionary: `"ode" => smoothed(ode, width; inputs = x)`, with `width` among the
@@ -536,7 +536,7 @@ function smoothed(f::casadi.Function; kind::Symbol = :tanh, input::AbstractStrin
     @requires !(input in [casadi.name_in(f, i) for i in 0:casadi.n_in(f)-1]) "smoothed: function \"$(casadi.name(f))\" already has an input named \"$input\"; choose another with the keyword `input`"
     places = input_places(f, inputs)
     s = Smoothing(kind)
-    h, _, _ = transformed_function(f, UInt8[i in places ? SELECTED : 0x00 for i in 1:casadi.n_in(f)], s, casadi.name(f) * "_smoothed", input)
+    h, _, _ = transformed_function(f, UInt8[i in places ? SELECTED : 0x00 for i in 1:casadi.n_in(f)], s, derived_name(casadi.name(f), "_smoothed"), input)
     ensure_smoothed(h, places, s)
     h
 end

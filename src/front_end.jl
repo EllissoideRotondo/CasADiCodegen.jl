@@ -28,3 +28,12 @@ CasADiNative.jl. With a Julia function and the sizes of its arguments and result
 of the package calls the Julia function from the CasADi graph.
 """
 callback(args...; kwargs...) = Front.callback(args...; kwargs...)
+
+"""
+    derived_name(name, suffix) -> String
+
+Return the name of a CasADi function that is made from the function `name`: `name` followed by
+`suffix`, which starts with an underscore. CasADi accepts no name with two underscores in a
+row, so an underscore at the end of `name` is left out.
+"""
+derived_name(name::AbstractString, suffix::AbstractString) = rstrip(name, '_') * suffix

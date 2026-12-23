@@ -131,8 +131,7 @@ function variational(f::casadi.Function; order::Integer = 1, parameters::Bool = 
     given = [casadi.name_in(f, i) for i in 1:inputs-1]
     free(s) = s in given ? free(s * "_v") : s
     names, result = String[free("z"); given], [free("dz")]
-    # CasADi accepts no name with two underscores in a row.
-    label = rstrip(name, '_') * "_variational"
+    label = derived_name(name, "_variational")
     made = if T === SX
         casadi.Function(label, T[reduce(vcat, states), rest...], T[right], names, result)
     else

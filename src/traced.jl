@@ -87,7 +87,7 @@ for (f, c) in ((:<, :lt), (:<=, :le), (:(==), :eq))
     @eval Base.$f(a::Traced{S}, b::Traced{S}) where {S<:Symbolic} = Traced{S}(casadi.$c(a.value, b.value))
 end
 function Base.:^(a::Traced{S}, n::Integer) where {S<:Symbolic}
-    n < 0 && return inv(a)^(-n)
+    n < 0 && return inv(a)^(-widen(n))    # `-n` overflows for the smallest integer of a type
     is_condition(a.value) && return n == 0 ? one(a) : a
     Traced{S}(a.value^n)
 end
