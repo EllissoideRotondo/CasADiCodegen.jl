@@ -295,7 +295,7 @@ function joined_blocks(blocks::Vector{MX}, pattern)
     isempty(blocks) && return MX(casadi.size1(pattern), casadi.size2(pattern))
     length(blocks) == 1 && sparsity_tuple(casadi.sparsity(blocks[1])) == sparsity_tuple(pattern) && return blocks[1]
     @requires sum(casadi.nnz, blocks) == casadi.nnz(pattern) "smoothed: the blocks of a result do not have its nonzeros"
-    MX(pattern, Front.vcat([casadi.sparsity_cast(b, casadi.Sparsity.dense(casadi.nnz(b), 1)) for b in blocks]...))
+    MX(pattern, vcat([casadi.sparsity_cast(b, casadi.Sparsity.dense(casadi.nnz(b), 1)) for b in blocks]...))
 end
 
 "`value` with the sparsity pattern of `node`, which a substitution needs."
