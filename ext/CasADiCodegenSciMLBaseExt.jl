@@ -2373,7 +2373,7 @@ import SciMLBase
 x, p = SX.sym("x"), SX.sym("p")
 v = variational(CasadiFunction("f", [x, p], [p * x^2]); order = 2, parameters = true)
 problem = SciMLBase.ODEProblem(v, [0.5], (0.0, 0.8), [1.2])
-(; x, Phi, Psi) = variational_parts(v, solve(problem, Vern9()).u[end])
+(; x, stm, stt) = variational_parts(v, solve(problem, Vern9()).u[end])
 ```
 """
 function SciMLBase.ODEProblem(v::CasADiCodegen.Variational, x0::AbstractVector{<:Real}, tspan::Tuple{Real,Real},

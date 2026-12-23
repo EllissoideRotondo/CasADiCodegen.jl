@@ -1,5 +1,5 @@
 # The variational equations against exact solutions and against derivatives of the flow.
-import ForwardDiff, SciMLBase
+import ForwardDiff, SciMLBase, SparseArrays
 using OrdinaryDiffEqVerner: Vern9
 
 ending(v, x0, p, t; options...) = variational_parts(v, SciMLBase.solve(SciMLBase.ODEProblem(v, x0, (0.0, t), p; options...), Vern9();
@@ -12,8 +12,8 @@ ending(v, x0, p, t; options...) = variational_parts(v, SciMLBase.solve(SciMLBase
     q = [0.5, 1.2]
     r = ending(v, q[1:1], q[2:2], 0.8)
     @test r.x[1] ≈ solution(q)
-    @test vec(r.Phi) ≈ ForwardDiff.gradient(solution, q) rtol = 1e-10
-    @test r.Psi[1, :, :] ≈ ForwardDiff.hessian(solution, q) rtol = 1e-10
+    @test vec(r.stm) ≈ ForwardDiff.gradient(solution, q) rtol = 1e-10
+    @test r.stt[1, :, :] ≈ ForwardDiff.hessian(solution, q) rtol = 1e-10
 end
 
 @testset "a coupled system of $T with parameters and time" for T in (SX, MX)
@@ -23,7 +23,7 @@ end
     v = variational(f; order = 2, parameters = true)
     x0, p0 = [0.3, -0.7, 0.5], [1.1, 0.4]
     r = ending(v, x0, p0, 1.5)
-    @test size(r.Phi) == (3, 5) && size(r.Psi) == (3, 5, 5) && casadi.numel_in(v.f, 0) == 3 * (1 + 5 + 15)
+    @test size(r.stm) == (3, 5) && size(r.stt) == (3, 5, 5) && casadi.numel_in(v.f, 0) == 3 * (1 + 5 + 15)
     # The reference is the derivative of a solution with fixed steps, by dual numbers.
     function endpoint(q; steps = 400, h = 1.5 / steps)
         x, p = q[1:3], q[4:5]
@@ -37,13 +37,13 @@ end
     end
     q = [x0; p0]
     @test r.x ≈ endpoint(q) rtol = 1e-8
-    @test r.Phi ≈ ForwardDiff.jacobian(endpoint, q) rtol = 1e-8
-    @test all(isapprox(r.Psi[i, :, :], ForwardDiff.hessian(q -> endpoint(q)[i], q); rtol = 1e-7) for i in 1:3)
+    @test r.stm ≈ ForwardDiff.jacobian(endpoint, q) rtol = 1e-8
+    @test all(isapprox(r.stt[i, :, :], ForwardDiff.hessian(q -> endpoint(q)[i], q); rtol = 1e-7) for i in 1:3)
     # The directions of the state alone, and the first order alone, are parts of the same result.
     states = ending(variational(f; order = 2), x0, p0, 1.5)
-    @test states.Phi ≈ r.Phi[:, v.states] && states.Psi ≈ r.Psi[:, v.states, v.states]
+    @test states.stm ≈ r.stm[:, v.states] && states.stt ≈ r.stt[:, v.states, v.states]
     first_order = ending(variational(f), x0, p0, 1.5)
-    @test keys(first_order) == (:x, :Phi) && first_order.Phi ≈ states.Phi
+    @test keys(first_order) == (:x, :stm) && first_order.stm ≈ states.stm
 end
 
 @testset "problems, saved states and names" begin
@@ -57,10 +57,10 @@ end
         problem = SciMLBase.ODEProblem(v, [1.0, 0.0], (0, 1), [4.0]; options...)
         @test (problem.f.jac === nothing) == isempty(options)
         solution = SciMLBase.solve(problem, Vern9(); abstol = 1e-12, reltol = 1e-12, saveat = 0.5)
-        @test all(((r, t),) -> r.Phi[:, v.states] ≈ exact(t), zip(variational_parts.(v, solution.u), solution.t))
+        @test all(((r, t),) -> r.stm[:, v.states] ≈ exact(t), zip(variational_parts.(v, solution.u), solution.t))
     end
     autonomous = variational(CasADiCodegen.Function("g", [x], [-x]))
-    @test ending(autonomous, [1, 2], Float64[], 1.0).Phi ≈ [exp(-1) 0; 0 exp(-1)]
+    @test ending(autonomous, [1, 2], Float64[], 1.0).stm ≈ [exp(-1) 0; 0 exp(-1)]
     @test_throws "1 parameters; got 0" SciMLBase.ODEProblem(v, [1.0, 0.0], (0.0, 1.0))
 end
 

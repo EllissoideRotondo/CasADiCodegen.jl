@@ -9,8 +9,8 @@ The variational equations of a differential equation; `variational` makes one.
 # Fields
 - `f`: the right side of the equations, a `CasADiCodegen.Function` with the arguments of
   the original function, whose state is now the vector `z` of `variational_state`.
-- `states`, `parameters`: the ranges of the columns of `Phi`, and of the rows and columns
-  of `Psi`, that belong to the initial state and to the parameters; `parameters` is empty
+- `states`, `parameters`: the ranges of the columns of `stm`, and of the rows and columns
+  of `stt`, that belong to the initial state and to the parameters; `parameters` is empty
   if they are not included.
 - `order`: the largest order of the derivatives, 1 or 2.
 """
@@ -39,16 +39,16 @@ Return the equations of the derivatives of the solution of `x' = f(x, p, t)` by 
 initial state, together with those of `x`. `f` has the arguments `(x)`, `(x, p)` or
 `(x, p, t)` and one result, the derivative of the state.
 
-- With `order = 1` they are the equations of the state-transition matrix,
-  `Phi[i, j] = ∂x[i] / ∂x₀[j]`: `Φ' = A Φ` with `A = ∂f/∂x`.
-- With `order = 2` they add the second-order state-transition tensor,
-  `Psi[i, j, k] = ∂²x[i] / ∂x₀[j] ∂x₀[k]`: `Ψ' = A Ψ + f_xx[Φ, Φ]`. Only the entries with
+- With `order = 1` they are the equations of the state-transition matrix `Φ`, the part
+  `stm` with `stm[i, j] = ∂x[i] / ∂x₀[j]`: `Φ' = A Φ` with `A = ∂f/∂x`.
+- With `order = 2` they add the second-order state-transition tensor `Ψ`, the part `stt`
+  with `stt[i, j, k] = ∂²x[i] / ∂x₀[j] ∂x₀[k]`: `Ψ' = A Ψ + f_xx[Φ, Φ]`. Only the entries with
   `j <= k` are integrated, since the tensor is symmetric in `j` and `k`.
-- With `parameters = true` the parameters follow the states as directions: `Phi` has a
-  column, and `Psi` a row and a column, for each element of `p`.
+- With `parameters = true` the parameters follow the states as directions: `stm` has a
+  column, and `stt` a row and a column, for each element of `p`.
 
 `SciMLBase.ODEProblem(v, x0, tspan, p)` makes a problem of the result `v`, and
-[`variational_parts`](@ref) takes `x`, `Phi` and `Psi` from one state of its solution, such
+[`variational_parts`](@ref) takes `x`, `stm` and `stt` from one state of its solution, such
 as `solution.u[end]` or `solution(t)`. For other solvers, the field `f` is a function for
 [`build_function`](@ref) or [`generate_julia`](@ref), and
 [`variational_state`](@ref) makes its initial state.
@@ -130,8 +130,8 @@ end
     variational_state(v::Variational, x0) -> Vector
 
 Return the initial state `z` of the equations `v` for the initial state `x0` of the
-original equation: `x0`, then the columns of `Phi`, which is the identity for the states and
-zero for the parameters, then `Psi = 0` as one column of length `n` per pair `(j, k)`, in the
+original equation: `x0`, then the columns of `stm`, which is the identity for the states and
+zero for the parameters, then `stt = 0` as one column of length `n` per pair `(j, k)`, in the
 order `(1, 1), (1, 2), ..., (1, m), (2, 2), ...`.
 """
 function variational_state(v::Variational, x0::AbstractVector)
@@ -145,24 +145,24 @@ function variational_state(v::Variational, x0::AbstractVector)
 end
 
 """
-    variational_parts(v::Variational, z) -> (; x, Phi) or (; x, Phi, Psi)
+    variational_parts(v::Variational, z) -> (; x, stm) or (; x, stm, stt)
 
 Return the parts of one state `z` of the equations `v` as new arrays: the state `x`, a
-vector of `n` elements; the matrix `Phi` of size `(n, m)`, with a column per direction; and
-for `order = 2` the tensor `Psi` of size `(n, m, m)`, with both of each pair of equal
-entries. `v.states` and `v.parameters` are the ranges of the directions, so that
-`Phi[:, v.states]` is the state-transition matrix and `Phi[:, v.parameters]` holds the
-derivatives by the parameters. For the saved states of a solution, call
+vector of `n` elements; the state-transition matrix `stm` of size `(n, m)`, with a column
+per direction; and for `order = 2` the state-transition tensor `stt` of size `(n, m, m)`,
+with both of each pair of equal entries. `v.states` and `v.parameters` are the ranges of the
+directions: `stm[:, v.states]` holds the derivatives by the initial state, and
+`stm[:, v.parameters]` those by the parameters. For the saved states of a solution, call
 `variational_parts.(v, solution.u)`.
 """
 function variational_parts(v::Variational, z::AbstractVector{<:Number})
     n, m = length(v.states), directions(v)
     @requires length(z) == state_length(v) "the state must have $(state_length(v)) elements; got $(length(z))"
-    x, Phi = z[1:n], reshape(z[n+1:n+n*m], n, m)
-    v.order == 1 && return (; x, Phi)
-    Psi = similar(z, n, m, m)
+    x, stm = z[1:n], reshape(z[n+1:n+n*m], n, m)
+    v.order == 1 && return (; x, stm)
+    stt = similar(z, n, m, m)
     for (c, (j, k)) in enumerate(direction_pairs(m)), i in 1:n
-        Psi[i, j, k] = Psi[i, k, j] = z[n * (m + c) + i]
+        stt[i, j, k] = stt[i, k, j] = z[n * (m + c) + i]
     end
-    (; x, Phi, Psi)
+    (; x, stm, stt)
 end
