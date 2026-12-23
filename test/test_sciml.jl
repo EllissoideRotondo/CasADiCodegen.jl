@@ -84,6 +84,43 @@ end
     @test_throws ArgumentError SciMLBase.NonlinearFunction(residual; sparse = true, jac_prototype = J)
 end
 
+@testset "products with the Jacobians of a right side and of a residual" begin
+    # A right side whose Jacobians by the state and by the parameters are neither symmetric nor square.
+    x, q, t = SX.sym("x", 3), SX.sym("q", 2), SX.sym("t")
+    field(q, t) = vcat(q[1] * x[2] * x[3], sin(x[1]) + q[2] * t, x[1] * x[3]^2 * q[1])
+    value = field(q, t)
+    u, p, v = [0.4, -1.2, 0.7], [1.5, -0.3], [0.2, 1.0, -0.6]
+    @testset "$(length(arguments)) arguments" for (arguments, e) in (([x], field(p, 0.8)), ([x, q], field(q, 0.8)), ([x, q, t], value))
+        rhs, with_p = CasADiCodegen.Function("rhs", arguments, [e]), length(arguments) >= 2
+        f = SciMLBase.ODEFunction(rhs; jvp = true, vjp = true, vjp_p = with_p)
+        J, out = f.jac(u, p, 0.8), fill(NaN, 3)
+        f.jvp(out, v, u, p, 0.8)
+        @test out ≈ J * v
+        f.vjp(out, v, u, p, 0.8)
+        @test out ≈ J' * v
+        @test (@allocated f.jvp(out, v, u, p, 0.8)) == 0 && (@allocated f.vjp(out, v, u, p, 0.8)) == 0
+        g = SciMLBase.ODEFunction(rhs; inplace = false, jvp = true, vjp = true)
+        us, vs, ps = SVector{3}(u), SVector{3}(v), SVector{2}(p)
+        @test g.jvp(vs, us, ps, 0.8) isa SVector{3,Float64} && g.jvp(vs, us, ps, 0.8) ≈ J * v && g.vjp(vs, us, ps, 0.8) ≈ J' * v
+        with_p || continue
+        by_p = fill(NaN, 2)
+        f.vjp_p(by_p, v, u, p, 0.8)
+        @test by_p ≈ f.paramjac(u, p, 0.8)' * v
+    end
+    plain = SciMLBase.ODEFunction(CasADiCodegen.Function("rhs", [x, q, t], [value]))
+    @test plain.jvp === plain.vjp === plain.vjp_p === nothing
+    @test_throws "vjp_p = true needs" SciMLBase.ODEFunction(CasADiCodegen.Function("g", [x], [x]); vjp_p = true)
+    # With AutoSpecialize the type of a product does not depend on the model.
+    auto(e) = SciMLBase.ODEFunction(CasADiCodegen.Function("a", [x, q, t], [e]); specialize = SciMLBase.AutoSpecialize, jvp = true)
+    @test typeof(auto(value).jvp) === typeof(auto(2 * value).jvp)
+    # A residual with more equations than unknowns: the two products have different sizes.
+    residual = CasADiCodegen.Function("r", [x, q], [vcat(x[1]^2 - q[1], x[2] * x[3], x[1] + x[2] * q[2], cos(x[3]))])
+    r = SciMLBase.NonlinearFunction(residual; jvp = true, vjp = true)
+    J, w, Jv, Jw = r.jac(u, p), [1.0, -0.5, 0.3, 2.0], zeros(4), zeros(3)
+    r.jvp(Jv, v, u, p); r.vjp(Jw, w, u, p)
+    @test Jv ≈ J * v && Jw ≈ J' * w
+end
+
 @testset "inplace = false gives functions of static arrays" begin
     u, k, t = SX.sym("u", 2), SX.sym("k"), SX.sym("t")
     rhs = CasADiCodegen.Function("osc", [u, k, t], [vcat(u[2], -k * u[1] + 0.1 * t)])
@@ -196,6 +233,18 @@ end
     @test firstorder.hess === nothing && firstorder.cons_h === nothing
     firstorder.grad(G, xv, pv)
     @test G ≈ ForwardDiff.gradient(cost, xv)
+    @testset "products with the Hessian and with the Jacobian of the constraints" begin
+        y, a = SX.sym("y", 3), SX.sym("a")
+        energy = CasADiCodegen.Function("cost", [y, a], [a * y[1]^2 * y[2] + exp(y[3]) * y[1]])
+        limits = CasADiCodegen.Function("cons", [y, a], [vcat(y[1] * y[2], a * y[3]^2)])
+        g = SciMLBase.OptimizationFunction(energy, limits; hv = true, cons_jvp = true, cons_vjp = true)
+        at, q, v, w, n3, n2 = [0.3, 1.1, -0.4], [2.0], [1.0, -2.0, 0.5], [0.7, -1.3], zeros(3), zeros(2)
+        g.hv(n3, at, v, q); g.cons_jvp(n2, at, v, q)
+        @test n3 ≈ g.hess(at, q) * v && n2 ≈ g.cons_j(at, q) * v
+        g.cons_vjp(n3, at, w, q)
+        @test n3 ≈ g.cons_j(at, q)' * w
+        @test_throws "need constraints" SciMLBase.OptimizationFunction(energy; cons_jvp = true)
+    end
     @testset "sparse" begin
         sparse = SciMLBase.OptimizationFunction(objective, constraints; sparse = true)
         # The prototypes have the patterns of CasADi, and the functions write their stored values.

@@ -832,6 +832,31 @@ given(p) = p
 given(::SciMLBase.NullParameters) = StaticArrays.SVector{0,Float64}()
 
 """
+    Product{N,K}(g)
+
+The generated function `g` of a product with a Jacobian or a Hessian as a SciML function of
+`K` arguments, of which `g` takes the first `N`: `(v, u, p, t)` for a differential equation,
+`(v, u, p)` for a residual and `(x, v, p)` for an optimization problem. The call with a
+result first is in place. With `G = Any` the type of the product is the same for each model,
+and a call costs a dynamic dispatch, as for `Opaque`.
+"""
+struct Product{N,K,G}
+    g::G
+end
+"The generated out-of-place function `g` of a product, which returns static arrays, as `Product`."
+struct StaticProduct{N,K,G}
+    g::G
+end
+(c::Product{N,4})(out, v, u, p, t) where {N} = (c.g((out,), taken(Val(N), v, u, p, t)); nothing)
+(c::Product{N,3})(out, v, u, p) where {N} = (c.g((out,), taken(Val(N), v, u, p)); nothing)
+(c::StaticProduct{N,4})(v, u, p, t) where {N} = c.g(taken(Val(N), v, u, p, t)...)
+(c::StaticProduct{N,3})(v, u, p) where {N} = c.g(taken(Val(N), v, u, p)...)
+"The first `N` of the arguments of a product."
+taken(::Val{2}, v, u, rest...) = (v, u)
+taken(::Val{3}, v, u, p, rest...) = (v, u, given(p))
+taken(::Val{4}, v, u, p, t) = (v, u, given(p), t)
+
+"""
     Allocating{K}(call, shape)
 
 The in-place function `call(out, u, p, t)` (`K = 3`) or `call(out, u, p)` (`K = 2`) of a
@@ -970,6 +995,8 @@ SciMLBase.numargs(::Opaque) = [4, 3]
 SciMLBase.numargs(::OpaqueNonlinear) = [3, 2]
 SciMLBase.numargs(::Allocating{3}) = [4, 3]
 SciMLBase.numargs(::Allocating{2}) = [3, 2]
+SciMLBase.numargs(::Product{N,K}) where {N,K} = [K + 1]
+SciMLBase.numargs(::StaticProduct{N,K}) where {N,K} = [K]
 
 # SX symbols for an SX function, whose call on them gives its expressions again; MX symbols
 # would make a call node that the code generator expands back to SX, at a cost in time and memory.
@@ -1007,6 +1034,36 @@ sciml_function(name, arguments, value, inplace::Bool; matrix::Bool = false, code
     inplace ? concrete(Call{length(arguments),Any}(inplace_form(name, arguments, value; codegen...))) :
               outofplace(name, arguments, value; matrix, codegen...)
 shape(sp) = (casadi.size1(sp), casadi.size2(sp))
+
+"""
+    product_function(name, arguments, value, K, inplace, specialize; codegen...)
+
+Return the product `value`, an expression of the `arguments`, as a SciML function of `K`
+arguments: a `Product` in place, or else a `StaticProduct`.
+"""
+function product_function(name, arguments, value, K::Int, inplace::Bool, specialize; codegen...)
+    N, dense = length(arguments), CasADiCodegen.densify(value)
+    inplace || (g = outofplace(name, arguments, dense; matrix = false, codegen...).g; return StaticProduct{N,K,typeof(g)}(g))
+    g = inplace_form(name, arguments, dense; codegen...)
+    Product{N,K,specialize === SciMLBase.FullSpecialize ? typeof(g) : Any}(g)
+end
+
+"""
+    products(kind, arguments, value, K, codegen; jvp, vjp, vjp_p = false, inplace, specialize) -> NamedTuple
+
+Return the products of the Jacobians of `value` that the flags ask for, as keywords of a
+SciML function: `jvp` and `vjp` with the Jacobian by the state, `vjp_p` with that by the
+parameters. Each is a function of a vector `v`, then the `K - 1` arguments of the SciML function.
+"""
+function products(kind, arguments, value, K::Int, codegen; jvp::Bool, vjp::Bool, vjp_p::Bool = false, inplace::Bool, specialize)
+    @requires !vjp_p || length(arguments) >= 2 "$kind: vjp_p = true needs a function with a parameter argument"
+    T = typeof(arguments[1])
+    along, across = T.sym("v", casadi.size1(arguments[1])), T.sym("v", casadi.size1(value))
+    product(name, v, i, transposed) = (; Symbol(name) => product_function(name, [v, arguments...], casadi.jtimes(value, arguments[i], v, transposed),
+                                                                          K, inplace, specialize; codegen...))
+    (; (jvp ? product("jvp", along, 1, false) : (;))..., (vjp ? product("vjp", across, 1, true) : (;))...,
+       (vjp_p ? product("vjp_p", across, 2, true) : (;))...)
+end
 
 """
     sparse_prototype(kind, J) -> SparseMatrixCSC
@@ -1213,9 +1270,10 @@ function named_system(f::CasADiCodegen.Function, arguments, values, time::Bool, 
 end
 
 """
-    SciMLBase.ODEFunction(f::CasADiCodegen.Function; jac = true, paramjac = true, sparse = false,
-                          inplace = true, specialize = SciMLBase.FullSpecialize, chunk_size = nothing,
-                          split_above = nothing, optlevel = nothing, expand = true, cache = false, initialization = nothing,
+    SciMLBase.ODEFunction(f::CasADiCodegen.Function; jac = true, paramjac = true, jvp = false,
+                          vjp = false, vjp_p = false, sparse = false, inplace = true,
+                          specialize = SciMLBase.FullSpecialize, chunk_size = nothing, split_above = nothing,
+                          optlevel = nothing, expand = true, cache = false, initialization = nothing,
                           solved_parameters = Symbol[], options...)
 
 Make the SciML function of the ODE whose right side is the CasADi function `f(u)`,
@@ -1232,12 +1290,17 @@ parameter argument, such as `SX(0, 1)`. A `sys` among the `options` replaces the
 See [Use the generated code with SciML packages](@ref) for the naming rules.
 
 # Keywords
+- `jvp = false`, `vjp = false`, `vjp_p = false`: with `true`, the function has generated code
+  for a product with a Jacobian, which forms no matrix: `jvp(Jv, v, u, p, t)` for `J v`,
+  `vjp(Jv, v, u, p, t)` for `J' v`, and `vjp_p(Jv, v, u, p, t)` for `P' v`, where `J` is the
+  Jacobian by the state and `P` that by the parameters. See
+  [Solve large systems without a Jacobian matrix](@ref).
 - `sparse = false`: with `true`, the function has a `jac_prototype`, a `SparseMatrixCSC`
   with the pattern of the Jacobian, into whose stored values `jac` writes. It needs
   SparseArrays.jl loaded, `jac = true` and `inplace = true`. The Jacobians also have an
   out-of-place method `jac(u, p, t)`, dense or of that pattern.
 - `inplace = false`: out-of-place functions that return an `SVector` for the right side
-  and an `SMatrix` for each Jacobian, for an `SVector` state.
+  and for each product, and an `SMatrix` for each Jacobian, for an `SVector` state.
 - `specialize = SciMLBase.FullSpecialize`: with `SciMLBase.AutoSpecialize`, the solver
   compiled for one model serves the next (see
   [Solver compile time for each new model](@ref)).
@@ -1253,7 +1316,8 @@ See [Use the generated code with SciML packages](@ref) for the naming rules.
   `SciMLBase.ODEFunction`.
 
 Throws an `ArgumentError` if a further result of `f` has no name to take (its arguments
-are not made of named symbols, or a name occurs twice), if `sparse = true` comes with
+are not made of named symbols, or a name occurs twice), if `vjp_p = true` comes with a
+function `f(u)` without parameters, if `sparse = true` comes with
 `jac = false` or `inplace = false` or without SparseArrays.jl, or with `inplace = false` if
 an array has more than 1024 elements, which allows at most 32 states with `jac`.
 
@@ -1278,7 +1342,8 @@ problem = SciMLBase.ODEProblem(f, u0, tspan, p)
 # After `solution = solve(problem, Tsit5())`: solution[:x], solution[:energy]
 ```
 """
-function SciMLBase.ODEFunction(f::CasADiCodegen.Function; jac::Bool = true, paramjac::Bool = true, sparse::Bool = false,
+function SciMLBase.ODEFunction(f::CasADiCodegen.Function; jac::Bool = true, paramjac::Bool = true, jvp::Bool = false,
+                               vjp::Bool = false, vjp_p::Bool = false, sparse::Bool = false,
                                inplace::Bool = true, specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
                                chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false,
                                initialization::Union{Nothing,CasADiCodegen.Function} = nothing,
@@ -1287,18 +1352,20 @@ function SciMLBase.ODEFunction(f::CasADiCodegen.Function; jac::Bool = true, para
     @requires initialization !== nothing || isempty(solved_parameters) "ODEFunction: solved_parameters needs initialization"
     @requires initialization === nothing || !haskey(options, :initialization_data) "ODEFunction: give initialization or initialization_data, not both"
     codegen = codegen_options(; chunk_size, split_above, optlevel, expand, cache)
-    _, rhs, keywords = drift("ODEFunction", f, codegen; jac, paramjac, sparse, inplace, specialize, user_sys = haskey(options, :sys))
+    arguments, value, rhs, keywords = drift("ODEFunction", f, codegen; jac, paramjac, sparse, inplace, specialize, user_sys = haskey(options, :sys))
     start = initialization === nothing ? (;) :
             (; initialization_data = initialization_data(f, initialization, solved_parameters, get(options, :mass_matrix, LinearAlgebra.I), inplace, specialize, codegen))
-    SciMLBase.ODEFunction{inplace,specialize}(rhs; start..., keywords..., options...)
+    along = products("ODEFunction", arguments, value, 4, codegen; jvp, vjp, vjp_p, inplace, specialize)
+    SciMLBase.ODEFunction{inplace,specialize}(rhs; start..., keywords..., along..., options...)
 end
 concrete(c::Call{N}) where {N} = Call{N,typeof(c.g!)}(c.g!)
 
 """
-    drift(kind, f, codegen; jac, paramjac, sparse, inplace, specialize, user_sys) -> (arguments, rhs, keywords)
+    drift(kind, f, codegen; jac, paramjac, sparse, inplace, specialize, user_sys) -> (arguments, value, rhs, keywords)
 
 Return what the SciML function of a differential equation with the right side `f` takes
-from it: the symbols of the arguments of `f`, the generated right side, and the keywords
+from it: the symbols of the arguments of `f`, the right side as an expression of them and as
+generated code, and the keywords
 `jac`, `paramjac`, `jac_prototype` (with `sparse`) and, unless `user_sys`, `sys`.
 """
 function drift(kind, f::CasADiCodegen.Function, codegen; jac::Bool, paramjac::Bool, sparse::Bool, inplace::Bool, specialize, user_sys::Bool)
@@ -1315,7 +1382,7 @@ function drift(kind, f::CasADiCodegen.Function, codegen; jac::Bool, paramjac::Bo
     keywords = (; jac = jac ? matrix_function("jac", J, sparse ? prototype.jac_prototype : Val(shape(casadi.sparsity(J)))) : nothing,
                 paramjac = pJ !== nothing && inplace && specialize !== SciMLBase.FullSpecialize ? Opaque(pJ) : pJ,
                 prototype..., names...)
-    arguments, wrap("rhs", value; matrix = false), keywords
+    arguments, value, wrap("rhs", value; matrix = false), keywords
 end
 
 """
@@ -1366,7 +1433,7 @@ function SciMLBase.SDEFunction(f::CasADiCodegen.Function, g::CasADiCodegen.Funct
                                chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
     check_sparse("SDEFunction", sparse, jac, inplace, options)
     codegen = codegen_options(; chunk_size, split_above, optlevel, expand, cache)
-    arguments, rhs, keywords = drift("SDEFunction", f, codegen; jac, paramjac, sparse, inplace, specialize, user_sys = haskey(options, :sys))
+    arguments, _, rhs, keywords = drift("SDEFunction", f, codegen; jac, paramjac, sparse, inplace, specialize, user_sys = haskey(options, :sys))
     SciMLBase.SDEFunction{inplace,specialize}(rhs, noise_function(f, g, arguments, inplace, codegen); keywords..., options...)
 end
 
@@ -1914,7 +1981,8 @@ function initialization_data(f::CasADiCodegen.Function, conditions::CasADiCodege
 end
 
 """
-    SciMLBase.NonlinearFunction(f::CasADiCodegen.Function; jac = true, sparse = false, inplace = true,
+    SciMLBase.NonlinearFunction(f::CasADiCodegen.Function; jac = true, jvp = false, vjp = false,
+                                sparse = false, inplace = true,
                                 specialize = SciMLBase.FullSpecialize, chunk_size = nothing,
                                 split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
@@ -1925,7 +1993,7 @@ The first result of `f` is the residual, a column vector; each further result is
 observed variable. A residual of another size than the first argument of `f` gives the
 function a `resid_prototype` of zeros of that size, for a
 `SciMLBase.NonlinearLeastSquaresProblem`. Set `jac = false` to leave the Jacobian out.
-The names, the keywords `sparse`, `inplace`, `specialize` and those of the code mean what
+The names, the keywords `jvp`, `vjp`, `sparse`, `inplace`, `specialize` and those of the code mean what
 they mean for `ODEFunction`, without the time; in place, the Jacobian also has the
 out-of-place method `jac(u, p)`. The other `options` go to
 `SciMLBase.NonlinearFunction`.
@@ -1936,7 +2004,8 @@ residual = CasADiCodegen.Function("r", [z, q], [equations])
 problem = SciMLBase.NonlinearProblem(SciMLBase.NonlinearFunction(residual), z0, q0)
 ```
 """
-function SciMLBase.NonlinearFunction(f::CasADiCodegen.Function; jac::Bool = true, sparse::Bool = false, inplace::Bool = true,
+function SciMLBase.NonlinearFunction(f::CasADiCodegen.Function; jac::Bool = true, jvp::Bool = false, vjp::Bool = false,
+                                     sparse::Bool = false, inplace::Bool = true,
                                      specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
                                      chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
     check_sparse("NonlinearFunction", sparse, jac, inplace, options)
@@ -1952,11 +2021,13 @@ function SciMLBase.NonlinearFunction(f::CasADiCodegen.Function; jac::Bool = true
     # In place, the Jacobian also has an out-of-place method, which returns a new matrix.
     jacobian = !jac ? nothing : inplace ? Allocating{2}(wrap("jac", J), sparse ? prototype.jac_prototype : Val(shape(casadi.sparsity(J)))) : wrap("jac", J)
     SciMLBase.NonlinearFunction{inplace,specialize}(wrap("residual", value; matrix = false);
-        jac = jacobian, prototype..., names..., options...)
+        jac = jacobian, products("NonlinearFunction", arguments, value, 3, codegen; jvp, vjp, inplace, specialize)...,
+        prototype..., names..., options...)
 end
 
 """
     SciMLBase.OptimizationFunction(objective::CasADiCodegen.Function, constraints = nothing; hess = true,
+                                   hv = false, cons_jvp = false, cons_vjp = false,
                                    sparse = false, lag_h = sparse && hess, chunk_size = nothing,
                                    split_above = nothing, optlevel = nothing, expand = true, cache = false, options...)
 
@@ -1968,6 +2039,11 @@ The result holds generated code for the objective, its gradient (`grad`) and its
 `lag_h`, `cons_h(H, x, p)`, where `H` has one matrix per constraint. `hess = false` leaves
 out the second derivatives, for a solver that uses first derivatives only; their code can
 take long to build.
+
+`hv = true`, `cons_jvp = true` and `cons_vjp = true` add generated code for products that
+form no matrix: `hv(Hv, x, v, p)` with the Hessian of the objective, `cons_jvp(Jv, x, v, p)`
+with the Jacobian of the constraints, and `cons_vjp(Jv, x, v, p)` with its transpose. The
+last two need constraints.
 
 Each of `grad`, `hess`, `cons`, `cons_j` and `cons_h` is in place, as `hess(H, x, p)`, and
 also has the out-of-place method `hess(x, p)`, which returns a new array. Optimization.jl
@@ -2003,10 +2079,12 @@ problem = SciMLBase.OptimizationProblem(f, x0; lcons = [1.0], ucons = [1.0])
 ```
 """
 function SciMLBase.OptimizationFunction(objective::CasADiCodegen.Function, constraints::Union{Nothing,CasADiCodegen.Function} = nothing;
-                                        hess::Bool = true, sparse::Bool = false, lag_h::Bool = sparse && hess,
+                                        hess::Bool = true, hv::Bool = false, cons_jvp::Bool = false, cons_vjp::Bool = false,
+                                        sparse::Bool = false, lag_h::Bool = sparse && hess,
                                         chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
     @requires !lag_h || (sparse && hess) "OptimizationFunction: lag_h = true needs sparse = true and hess = true"
     @requires !sparse || !any(haskey(options, k) for k in (:hess_prototype, :cons_jac_prototype, :cons_hess_prototype, :lag_hess_prototype)) "OptimizationFunction: sparse = true makes the prototypes itself"
+    @requires constraints !== nothing || !(cons_jvp || cons_vjp) "OptimizationFunction: cons_jvp = true and cons_vjp = true need constraints"
     codegen = codegen_options(; chunk_size, split_above, optlevel, expand, cache)
     n = casadi.n_in(objective)
     @requires 1 <= n <= 2 && casadi.n_out(objective) == 1 && shape(casadi.sparsity_out(objective, 0)) == (1, 1) "OptimizationFunction: the objective must have 1 or 2 arguments and one number as its result"
@@ -2019,16 +2097,24 @@ function SciMLBase.OptimizationFunction(objective::CasADiCodegen.Function, const
     call(name, expression, new) = Allocating{2}(sciml_function(name, arguments, expression, true; codegen...), new)
     # A prototype for each sparse matrix; the dense form has none.
     prototype(name, M) = sparse ? (; name => sparse_prototype("OptimizationFunction", M)) : (;)
+    # The generated product `make(v)`, a function (x, v, p), for a vector `v` of `m` elements.
+    function product(name, m, make)
+        v = typeof(x).sym("v", m)
+        (; Symbol(name) => product_function(name, [x, v, arguments[2:end]...], make(v), 3, true, SciMLBase.FullSpecialize; codegen...))
+    end
     H = hess ? first(CasADiCodegen.hessian(cost, x)) : nothing
     given = (; grad = call("grad", CasADiCodegen.gradient(cost, x), Val((casadi.size1(x),))), hess = hess ? call("hess", H, result(H)) : nothing,
-             (hess ? prototype(:hess_prototype, H) : (;))...)
+             (hess ? prototype(:hess_prototype, H) : (;))...,
+             (hv ? product("hv", casadi.size1(x), v -> casadi.jtimes(CasADiCodegen.gradient(cost, x), x, v)) : (;))...)
     value = nothing
     if constraints !== nothing
         @requires casadi.n_in(constraints) == n && casadi.n_out(constraints) == 1 && casadi.size2(casadi.sparsity_out(constraints, 0)) == 1 &&
                   all(shape(casadi.sparsity_in(constraints, i)) == shape(casadi.sparsity_in(objective, i)) for i in 0:n-1) "OptimizationFunction: the constraints must be a column vector and have the arguments of the objective"
         value = CasADiCodegen.densify(constraints(arguments...))
         J = CasADiCodegen.jacobian(value, x)
-        given = (; given..., cons = call("cons", value, Val((casadi.size1(value),))), cons_j = call("cons_j", J, result(J)), prototype(:cons_jac_prototype, J)...)
+        given = (; given..., cons = call("cons", value, Val((casadi.size1(value),))), cons_j = call("cons_j", J, result(J)), prototype(:cons_jac_prototype, J)...,
+                 (cons_jvp ? product("cons_jvp", casadi.size1(x), v -> casadi.jtimes(value, x, v)) : (;))...,
+                 (cons_vjp ? product("cons_vjp", casadi.size1(value), v -> casadi.jtimes(value, x, v, true)) : (;))...)
         if hess && !lag_h
             # The dense form has m·n² entries: with `sparse` only the stored values are written.
             each = [first(CasADiCodegen.hessian(value[j], x)) for j in 1:size(value, 1)]

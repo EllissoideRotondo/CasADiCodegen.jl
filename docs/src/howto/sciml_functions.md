@@ -99,6 +99,33 @@ problem = SciMLBase.ODEProblem(f, SVector(1.0, 0.0), (0.0, pi), SVector(4.0))
 f.jac(problem.u0, problem.p, 0.0)
 ```
 
+## Solve large systems without a Jacobian matrix
+
+A Krylov method solves a linear system from products of its matrix with vectors. For a
+large system whose Jacobian is expensive to store or to factorize, generate the products
+and leave the matrix out:
+
+```@example sciml
+f = SciMLBase.ODEFunction(rhs; jac = false, paramjac = false, jvp = true, vjp = true, vjp_p = true)
+u, p, v = [1.0, 0.5], [4.0], [1.0, 0.0]
+Jv = zeros(2)
+f.jvp(Jv, v, u, p, 0.0)
+Jv
+```
+
+| Keyword | Product | Functions that take it |
+|---|---|---|
+| `jvp` | Jacobian by the state times a vector | `ODEFunction`, `NonlinearFunction` |
+| `vjp` | Transpose of the Jacobian by the state times a vector | `ODEFunction`, `NonlinearFunction` |
+| `vjp_p` | Transpose of the Jacobian by the parameters times a vector | `ODEFunction` |
+| `hv` | Hessian of the objective times a vector | `OptimizationFunction` |
+| `cons_jvp`, `cons_vjp` | Jacobian of the constraints, or its transpose, times a vector | `OptimizationFunction` |
+
+An implicit ODE solver with a Krylov linear solver, such as
+`KenCarp4(linsolve = KrylovJL_GMRES())`, calls `jvp`, and so does `NewtonRaphson` of
+NonlinearSolve.jl. `TrustRegion` also calls `vjp`. The adjoint methods of
+SciMLSensitivity.jl call `vjp`, and `GaussAdjoint` also calls `vjp_p`.
+
 ## Build nonlinear, optimization, SDE and discrete problems
 
 | Constructor | Generated functions |
