@@ -200,6 +200,12 @@ end
     @test z([zeros(1)], ([a], [b], [b])) == [[a]]
     @test closeto(z([zeros(1)], ([a], [b], [c])), [[a * e^2]], 1e-11)
 
+    # Bug: the length of the first arc of a task was the largest step of the later arcs, which then needed too many steps.
+    limited = integrator("limited", Vern9(), two_body(); TIGHT..., maxiters = 1000)
+    l = build_function(CasADiCodegen.Function("l", [x0, p, t0, tf], [limited(x0, p, t0, tf)]); nonzeros = true, expression = Val{false})
+    l([zeros(4)], (ODE_X0, ODE_MU, [0.0], [1e-4]))
+    @test closeto(l([zeros(4)], (ODE_X0, ODE_MU, [0.0], [3.0])), reference[1:1], 1e-10)
+
     # Arcs with their own times in a map.
     arcs = 3
     X, T0, T1 = MX.sym("X", 4, arcs), MX.sym("T0", 1, arcs), MX.sym("T1", 1, arcs)

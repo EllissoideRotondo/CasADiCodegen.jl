@@ -139,6 +139,22 @@ end
         @test all_agree(evaluated(native(slopes_jacobian; solvers), slopes_jacobian, values), expected[3:3]; rtol = 1e-8)
     end
     plain = CasADiCodegen.Function("plain", [x, p, u], [final])
+    # Bug: with the last output time less than 1 after the initial time, the state was that of a later time.
+    @testset "output times $short" for short in ([0.6], [0.0, 0.3, 0.6])
+        n = length(short)
+        brief = casadi.integrator("brief", "cvodes", dae, 0.0, short, Dict("transition" => transition))
+        w = MX.sym("w", 1, n)
+        reached = CasADiCodegen.Function("reached", [x, p, w], [brief(x, MX(0, 1), p, w, MX(), MX(), MX())[1]])
+        start = [[0.5, 0.3], [0.8], fill(9.81, n)]
+        @test all_agree(evaluated(native(reached; solvers), reached, start), [ball_reference(start[1], 0.8, start[3], short)[1]]; rtol = 1e-9)
+    end
+    # Bug: a transition without the result `post_z` threw a bounds error.
+    @testset "a transition with the states only" begin
+        states = casadi.Function("transition", [MX.sym("index"), MX.sym("t"), x, MX(0, 1), e, g], [vcat(x[1], -e * x[2])], casadi.event_in(), ["post_x"])
+        ball = casadi.integrator("ball", "cvodes", dae, 0.0, times, Dict("transition" => states))
+        reached = CasADiCodegen.Function("reached", [x, p, u], [ball(x, MX(0, 1), p, u, MX(), MX(), MX())[1]])
+        @test all_agree(evaluated(native(reached; solvers), reached, values), expected[1:1]; rtol = 1e-9)
+    end
     @testset "a written module has the solver" begin
         text = sprint(io -> generate_julia(plain, io; module_name = :Written, name = :run!, expand = false, solvers))
         src = Module()
@@ -232,6 +248,18 @@ dae_exact(x0, rate) = (final = x0[1] * exp(-rate); [final, x0[2] + x0[1] * (1 - 
         exact(v) = (x = refilled(1.6, v[1], v[3]); [x, v[3] * x, onset(v[1], v[3]), onset(v[1], v[3]) + log(2) / v[3]])
         at = [1.0, 0.3, 1.1]                      # the second number is a guess of the algebraic state
         @test all_agree(evaluated(native(n), n, [at[1:2], at[3:3]]), [exact(at)[1:2], exact(at)[3:4], vec(ForwardDiff.jacobian(exact, at))]; rtol = 1e-7)
+        # Bug: at a tight tolerance the solver refused the state of the event, whose algebraic state comes from the
+        # interpolation of the step and satisfies its equation less closely than the tolerance.
+        y, r, τ = MX.sym("y", 3), MX.sym("r", 2), MX.sym("t")
+        model = Dict("x" => y, "p" => r, "t" => τ, "ode" => vcat(-y[3], y[1] - y[2], y[3] + 0.1 * y[3]^3 - r[1] * y[1] - 0.1 * casadi.sin(τ)),
+                     "zero" => y[3] - r[2], "transition" => vcat(y[1] + 1, y[2] - 0.3 * y[3], y[3]))
+        coarse, tight = map((1e-9, 1e-12)) do tolerance
+            F = CasADiCodegen.integrator("F", Rodas5P(), model; mass = [1.0, 1.0, 0.0], events = 1, abstol = tolerance, reltol = tolerance, specialize = SciMLBase.AutoSpecialize)
+            reached = CasADiCodegen.Function("reached", [y, r], [vcat(F(y, r, MX(0.1), MX(2.0))[1:2]...)])
+            g = native(reached)
+            start -> evaluated(g, reached, [[start, 0.2, 1.0], [1.2, 0.5]])[1]
+        end
+        @test all(isapprox(tight(start), coarse(start); rtol = 1e-6) for start in 1.0:0.004:1.08)
         # Exhaustive tier, because the solver compiles again for dual numbers: dual numbers through the
         # generated code give the derivative of the first event time. The integrator group checks dual numbers through an event.
         if EXHAUSTIVE

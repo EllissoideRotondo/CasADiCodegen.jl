@@ -92,6 +92,32 @@ end
     @test by_u ≈ [1.0, 0.0] atol = 1e-7
 end
 
+# Bug: a solver of the interior-point kind stops at a distance from an active bound that grows as the multiplier
+# falls. The bound then counted as not active, with a zero multiplier and derivatives that are not finite.
+@testset "a small multiplier at the default tolerance of the solver" begin
+    v, w = MX.sym("v", 2), MX.sym("w")
+    coarse = Solvers(optimization = OptimizationIpopt.IpoptOptimizer(additional_options = Dict{String,Any}("print_level" => 0)))
+    b, q = MX.sym("b"), MX.sym("q")
+    objective = 1e-4 * w * v[1] + (v[2] - w)^2
+    by_bound = casadi.nlpsol("by_bound", "ipopt", Dict("x" => v, "p" => w, "f" => objective))
+    by_constraint = casadi.nlpsol("by_constraint", "ipopt", Dict("x" => v, "p" => w, "f" => objective, "g" => 2v[1]))
+    start = MX(casadi.DM([0.5, 0.5]))
+    r = solved(by_bound; x0 = start, p = q, lbx = vcat(b, MX(-Inf)))
+    s = solved(by_constraint; x0 = start, p = q, lbg = 2b)
+    for (result, multiplier, expected) in ((r, "lam_x", [-1e-4, 0.0]), (s, "lam_g", [-0.5e-4]))
+        f = CasADiCodegen.Function("f", [b, q], [result["x"], result[multiplier], casadi.densify(casadi.jacobian(result["x"], b)), casadi.densify(casadi.jacobian(result["x"], q))])
+        x, lam, by_b, by_q = evaluated(native(f; solvers = coarse), f, [[0.2], [1.0]])
+        @test x ≈ [0.2, 1.0] atol = 1e-3
+        @test lam ≈ expected atol = 1e-9
+        @test by_b ≈ [1.0, 0.0] atol = 1e-6
+        @test by_q ≈ [0.0, 1.0] atol = 1e-6
+    end
+    # A solution near a bound that is not active, at a loose tolerance of the solver: the gradient at the bound pulls away from it.
+    extension = Base.get_extension(CasADiCodegen, :CasADiCodegenSciMLBaseExt)
+    slope(x) = ([x[1] - 1.0], zeros(0), zeros(0, 1))
+    @test extension.multipliers_at(slope, [1.0 - 1e-5], [1.0 - 1e-4], [Inf], Float64[], Float64[]) == ([0.0], Float64[])
+end
+
 @testset "multipliers from the active bounds" begin
     multipliers = Base.get_extension(CasADiCodegen, :CasADiCodegenSciMLBaseExt).multipliers
     J, none = zeros(0, 2), Float64[]

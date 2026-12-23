@@ -77,7 +77,11 @@ the package generates code for them.
   [Supported functions, models and solvers](@ref) lists the derivatives of each replaced
   solver.
 - A replaced `nlpsol` solver treats a bound as active when
-  ``|x - \mathrm{bound}| \le 10^{-6} \max(1, |\mathrm{bound}|)``. It uses dense matrices
+  ``|x - \mathrm{bound}| \le 10^{-6} \max(1, |\mathrm{bound}|)``. When the bounds within
+  that distance do not balance the gradient of the objective, it looks for further active
+  bounds up to the distance ``10^{-3} \max(1, |\mathrm{bound}|)``. A bound whose multiplier
+  is near the tolerance of the solver can stay undetected, so give the solver a tight
+  tolerance when the code uses the multipliers or the derivatives. It uses dense matrices
   and ignores the initial guesses of the multipliers and the options of the CasADi
   solver, such as those of `ipopt`; give these with the algorithm.
 - `generate_julia` writes the algorithm and its options to a source file, so they must be

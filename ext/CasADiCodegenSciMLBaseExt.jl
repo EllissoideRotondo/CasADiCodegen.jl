@@ -42,12 +42,17 @@ function state(s::Solver, ::Type{T}, x0, q) where {T}
     end
 end
 
+# The option of a solver that takes the algebraic states as they are: `consistent!` makes them satisfy their equations
+# at the start and after each jump. The check of the solver would refuse the state of an event, whose algebraic
+# states come from the interpolation of a step, when the tolerance is tight.
+const PREPARED = (; initializealg = SciMLBase.NoInit())
+
 make_state(s, u0::Vector, q0::Vector, t0, tf) = make_state(s, s.specialize, u0, q0, t0, tf)
 
 # The form of specialization is an argument, so that Julia knows the type of the state from the types alone.
 function make_state(s::Solver, ::Type{S}, u0::Vector, q0::Vector, t0, tf) where {S}
     problem = SciMLBase.ODEProblem{true,S}(problem_function(s.rhs, S), u0, (t0, tf), q0)
-    SciMLBase.init(problem, s.alg; save_everystep = false, save_start = false, save_end = false, s.options...)
+    SciMLBase.init(problem, s.alg; save_everystep = false, save_start = false, save_end = false, PREPARED..., s.options...)
 end
 
 "The right side for a SciML problem: itself, or a SciML function with the mass matrix of a model with algebraic states."
@@ -70,10 +75,12 @@ end
 Reinitialize `integrator` at the state `u0` and the time `t0` toward `tf`, with the first
 step of a new solve: the step `dt` of `options`, or else the automatic one. An event changes
 the proposed step, which `SciMLBase.reinit!` keeps, so without the restart a run would
-depend on the runs before it.
+depend on the runs before it. For the same reason the largest step is that of a new solve:
+`dtmax` of `options`, or else the length of the run.
 """
 function restart!(integrator, u0, options; t0, tf)
     dt = get(options, :dt, zero(integrator.dt))
+    haskey(options, :dtmax) || (integrator.opts.dtmax = tf - t0)
     SciMLBase.set_proposed_dt!(integrator, dt)
     # With no step in the options, the proposed step is zero, and `reinit!` finds the automatic one.
     SciMLBase.reinit!(integrator, u0; t0, tf)
@@ -128,10 +135,10 @@ end
 function make_grid_state(s::GridSolver, ::Type{S}, u0::Vector{T}, q0::Vector, jumps::Bool) where {S,T}
     problem = SciMLBase.ODEProblem{true,S}(problem_function(s.rhs, S), u0, (T(s.t0), T(s.times[end])), q0)
     integrator = jumps ?
-        SciMLBase.init(problem, s.alg; tstops = s.times, save_everystep = false, save_start = false, save_end = false, s.options...) :
+        SciMLBase.init(problem, s.alg; tstops = s.times, save_everystep = false, save_start = false, save_end = false, PREPARED..., s.options...) :
         # The solver stops at each time: the error of the interpolant between two steps is not
         # under the control of the tolerances, and an adjoint gradient multiplies it.
-        SciMLBase.init(problem, s.alg; saveat = s.times, tstops = s.times, save_everystep = false, save_start = false, s.options...)
+        SciMLBase.init(problem, s.alg; saveat = s.times, tstops = s.times, save_everystep = false, save_start = false, PREPARED..., s.options...)
     (; integrator, path = Vector{T}(undef, length(u0) * length(s.times)))
 end
 
@@ -493,7 +500,7 @@ function make_state(s::EventSolver, ::Type{S}, u0::Vector, q0::Vector, t0, tf) w
                                      save_positions = (false, false), s.interp_points, rootfind) :
         SciMLBase.VectorContinuousCallback(s.zero, stop, s.width; save_positions = (false, false), s.interp_points, rootfind)
     problem = SciMLBase.ODEProblem{true,S}(problem_function(s.rhs, S), u0, (t0, tf), q0)
-    integrator = SciMLBase.init(problem, s.alg; callback, save_everystep = false, save_start = false, save_end = false, s.options...)
+    integrator = SciMLBase.init(problem, s.alg; callback, save_everystep = false, save_start = false, save_end = false, PREPARED..., s.options...)
     (; integrator, place = stop.place, start = stop.start, near = stop.near)
 end
 
@@ -656,12 +663,14 @@ function (s::EventIntegration)(x0, p, u)
     integrate!(state, s, x0, p, u)
 end
 
+"The last output time, or a later time when it is the initial one, because an integration of no length makes no first step."
+final_time(s::EventIntegration) = s.times[end] == s.t0 ? s.t0 + 1 : s.times[end]
+
 function make_state(s::EventIntegration, ::Type{S}, u0::Vector{Float64}, q0::Vector{Float64}) where {S}
     count = Ref(0)
     callback = event_callback(s.name, s.rhs, s.zero, s.jump, s.sizes[4], count, s.sizes[5])
-    tf = s.times[end] == s.t0 ? s.t0 + 1 : s.times[end]       # an integration of no length makes no first step
-    problem = SciMLBase.ODEProblem{true,S}(problem_function(s.rhs, S), u0, (s.t0, tf), q0)
-    integrator = SciMLBase.init(problem, s.alg; callback, save_everystep = false, save_start = false, save_end = false, s.options...)
+    problem = SciMLBase.ODEProblem{true,S}(problem_function(s.rhs, S), u0, (s.t0, final_time(s)), q0)
+    integrator = SciMLBase.init(problem, s.alg; callback, save_everystep = false, save_start = false, save_end = false, PREPARED..., s.options...)
     (; integrator, count, path = zeros(s.sizes[1] * length(s.times)))
 end
 
@@ -673,7 +682,7 @@ function integrate!(state, s::EventIntegration, x0, p, u)
     copyto!(q, np + 1, u, 1, nu)
     CasADiCodegen.Codegen.consistent!(copyto!(u0, x0), s.rhs, q, s.t0)
     state.count[] = 0
-    restart!(integrator, u0, s.options; t0 = s.t0, tf = max(s.times[end], s.t0 + 1))
+    restart!(integrator, u0, s.options; t0 = s.t0, tf = final_time(s))
     for stop in unique(s.times)
         s.t0 < stop < s.times[end] && SciMLBase.add_tstop!(integrator, stop)
     end
@@ -974,11 +983,11 @@ codegen_options(; chunk_size = nothing, split_above = nothing, optlevel = nothin
 
 # CasADi does not accept the function names "jac" and "hess", thus each name gets a prefix.
 # The in-place function comes alone, without the out-of-place forms, unless it comes from the cache.
-function inplace(name, arguments, values::Vector; cache = false, options...)
+function inplace_form(name, arguments, values::Vector; cache = false, options...)
     f = CasADiCodegen.Function("sciml_" * name, arguments, values)
     cache === false ? G.build_inplace(f; options...) : G.build_function(f; expression = Val{false}, cache, options...)[2]
 end
-inplace(name, arguments, value; options...) = inplace(name, arguments, [value]; options...)
+inplace_form(name, arguments, value; options...) = inplace_form(name, arguments, [value]; options...)
 
 """
     outofplace(name, arguments, value; matrix, options...) -> Static
@@ -995,7 +1004,7 @@ end
 
 "The function `name` of `value` for a SciML function: a `Call` in place, or else a `Static`."
 sciml_function(name, arguments, value, inplace::Bool; matrix::Bool = false, codegen...) =
-    inplace ? concrete(Call{length(arguments),Any}(CasADiCodegenSciMLBaseExt.inplace(name, arguments, value; codegen...))) :
+    inplace ? concrete(Call{length(arguments),Any}(inplace_form(name, arguments, value; codegen...))) :
               outofplace(name, arguments, value; matrix, codegen...)
 shape(sp) = (casadi.size1(sp), casadi.size2(sp))
 
@@ -1581,7 +1590,7 @@ function SciMLBase.ImplicitDiscreteFunction(f::CasADiCodegen.Function; inplace::
     prototype = m == n || haskey(options, :resid_prototype) ? (;) :
                 (; resid_prototype = inplace ? zeros(m) : zero(StaticArrays.SVector{m,Float64}))
     residual = if inplace
-        g! = CasADiCodegenSciMLBaseExt.inplace("residual", arguments, value; codegen...)
+        g! = inplace_form("residual", arguments, value; codegen...)
         ImplicitCall{length(arguments),typeof(g!)}(g!)
     else
         g = outofplace("residual", arguments, value; matrix = false, codegen...).g
@@ -2023,7 +2032,7 @@ function SciMLBase.OptimizationFunction(objective::CasADiCodegen.Function, const
         if hess && !lag_h
             # The dense form has m·n² entries: with `sparse` only the stored values are written.
             each = [first(CasADiCodegen.hessian(value[j], x)) for j in 1:size(value, 1)]
-            cons_h = inplace("cons_h", arguments, sparse ? each : map(CasADiCodegen.densify, each); codegen...)
+            cons_h = inplace_form("cons_h", arguments, sparse ? each : map(CasADiCodegen.densify, each); codegen...)
             given = (; given..., cons_h = Allocating{2}(Hessians{n,typeof(cons_h)}(cons_h), sparse ? map(result, each) : Each{length(each)}(result(each[1]))),
                      (sparse ? (; cons_hess_prototype = [sparse_prototype("OptimizationFunction", Hj) for Hj in each]) : (;))...)
         end
@@ -2036,7 +2045,7 @@ function SciMLBase.OptimizationFunction(objective::CasADiCodegen.Function, const
                                     expression = Val{false}, nonzeros = true, codegen...)
         given = (; given..., lag_h = LagrangeHessian{n,typeof(lagrange)}(lagrange), prototype(:lag_hess_prototype, upper)...)
     end
-    scalar = Scalar{n,Any}(inplace("cost", arguments, cost; codegen...))
+    scalar = Scalar{n,Any}(inplace_form("cost", arguments, cost; codegen...))
     SciMLBase.OptimizationFunction{true}(Scalar{n,typeof(scalar.g!)}(scalar.g!), SciMLBase.NoAD(); given..., options...)
 end
 
@@ -2100,6 +2109,7 @@ function SciMLBase.ODEProblem(I::CasADiCodegen.Function, x0::AbstractVector{<:Re
     mass = model.nz == 0 ? (;) : (; mass_matrix = LinearAlgebra.Diagonal([ones(model.nx); zeros(model.nz); ones(model.nq)]))
     f = SciMLBase.ODEFunction(G.right_side(model); specialize, mass...)
     controls = reshape(float(collect(u)), model.nu, intervals)
+    first_controls = controls[:, control_interval(model.times, model.t0, 1)]
     callback = get(options, :callback, nothing)
     if model.events > 0
         transition = casadi.has_function(I, "transition") ? casadi.get_function(I, "transition") : nothing
@@ -2109,9 +2119,9 @@ function SciMLBase.ODEProblem(I::CasADiCodegen.Function, x0::AbstractVector{<:Re
         found = event_callback(model.name, rhs, emitted(events.zero), emitted(events.jump), model.events, Ref(0), typemax(Int))
         callback = callback === nothing ? found : SciMLBase.CallbackSet(found, callback)
     end
-    changes = model.nu > 0 && intervals > 1 ? (; control_changes(controls, model.times, model.np, callback)...) :
-              callback === nothing ? (;) : (; callback)
-    SciMLBase.ODEProblem(f, float([x0; z0; zeros(model.nq)]), (model.t0, model.times[end]), float([p; controls[:, 1]]);
+    model.nu > 0 && intervals > 1 && (callback = control_changes(controls, model.times, model.np, callback))
+    changes = callback === nothing ? (;) : (; callback)
+    SciMLBase.ODEProblem(f, float([x0; z0; zeros(model.nq)]), (model.t0, model.times[end]), float([p; first_controls]);
                          saveat = model.times, model.tolerances..., options..., changes...)
 end
 
@@ -2262,6 +2272,7 @@ function values_of(label, kind, symbols::Vector{CasADiCodegen.SX}, given, defaul
     end
     values = copy(defaults)
     names = [casadi.name(s) for s in symbols]
+    seen = falses(length(symbols))
     for (key, value) in given
         place = key isa CasADiCodegen.SX ? findfirst(s -> casadi.is_equal(s, key), symbols) :
                 key isa Union{Symbol,AbstractString} ? findfirst(==(String(key)), names) :
@@ -2271,31 +2282,48 @@ function values_of(label, kind, symbols::Vector{CasADiCodegen.SX}, given, defaul
             eliminated = any(o -> casadi.name(first(o)) == name, observed)
             @requires false "$label: $name is not a $kind of the model$(eliminated ? "; it is an observed variable, which the model computes" : "")"
         end
+        @requires !seen[place] "$label: the $kind $(names[place]) has two values"
+        seen[place] = true
         values[place] = value
     end
     values
 end
 
 """
-    control_changes(controls, times, np, callback) -> NamedTuple
+    control_interval(times, t, direction) -> Int
 
-Return the options `callback` and `tstops` of a problem whose controls are constant
-between the output times `times`. Column `k` of `controls` holds until `times[k]`. The
-controls of the current interval are the parameters after the first `np`. The callback
-writes them at the start of a solve and at each output time, and the solver stops at each
-output time, so that no step crosses a jump of the right side. `callback` is a callback of
-the user or `nothing`; it runs after the change of the controls.
+Return the interval of the controls that a solve enters at the time `t`: interval `k` ends
+at `times[k]`, and the last one also covers the times after it. `direction` is negative for
+a solve backward in time.
+"""
+control_interval(times, t, direction) =
+    clamp(direction < 0 ? searchsortedfirst(times, t) : searchsortedlast(times, t) + 1, 1, length(times))
+
+"""
+    control_changes(controls, times, np, callback) -> SciML callback
+
+Return the callback of a problem whose controls are constant between the output times
+`times`. Column `k` of `controls` holds until `times[k]`. The controls of the current
+interval are the parameters after the first `np`. The callback writes them at the start of
+a solve and at each output time. It makes the solver stop at each output time, so that no
+step crosses a jump of the right side, whatever the time span and the `tstops` of the
+solve. `callback` is a callback of the user or `nothing`; it runs after the change of the
+controls.
 """
 function control_changes(controls::Matrix{Float64}, times::Vector{Float64}, np::Int, callback)
     slots = np+1:np+size(controls, 1)
-    set!(integrator, k) = (integrator.p[slots] .= view(controls, :, k); nothing)
-    start!(_, _, _, integrator) = set!(integrator, 1)
-    # The last output time is the end of the integration, where no interval follows.
-    inner = view(times, 1:length(times)-1)
-    at_change(_, t, _) = t in inner
-    next!(integrator) = set!(integrator, findfirst(==(integrator.t), inner) + 1)
-    change = SciMLBase.DiscreteCallback(at_change, next!; initialize = start!, save_positions = (false, false))
-    (; callback = callback === nothing ? change : SciMLBase.CallbackSet(change, callback), tstops = times)
+    function change!(integrator)
+        k = control_interval(times, integrator.t, integrator.tdir)
+        integrator.p[slots] .= view(controls, :, k)
+        nothing
+    end
+    function start!(_, _, t, integrator)
+        change!(integrator)
+        first, last = minmax(t, integrator.sol.prob.tspan[2])
+        foreach(stop -> first < stop < last && SciMLBase.add_tstop!(integrator, stop), unique(times))
+    end
+    change = SciMLBase.DiscreteCallback((_, t, _) -> t in times, change!; initialize = start!, save_positions = (false, false))
+    callback === nothing ? change : SciMLBase.CallbackSet(change, callback)
 end
 
 """
@@ -2553,8 +2581,13 @@ traced_parameters(p::Union{Tuple,NamedTuple}) = collect(promote(values(p)...))
 # A solver of CasADi for optimization problems in the graph of a function,
 # replaced in generated code by a solver of the SciML ecosystem.
 
-"How near a bound a value must be for the bound to count as active, relative to the bound when that is more than 1."
-const ACTIVE_TOLERANCE = 1e-6
+"""
+How near a bound a value must be for the bound to count as active, relative to the bound when that is more than 1. The
+later distances count only when the first one does not explain the gradient (see `multipliers_at`).
+"""
+const ACTIVE_TOLERANCES = (1e-6, 1e-5, 1e-4, 1e-3)
+"The largest residual of the equation of the multipliers at a solution, relative to the gradient of the objective when that is more than 1."
+const STATIONARITY_TOLERANCE = 1e-6
 "The least size of the multiplier of an active bound, relative to the gradient of the objective when that is more than 1."
 const MULTIPLIER_TOLERANCE = 1e-8
 
@@ -2592,25 +2625,29 @@ end
 G.needs_hessians(alg) = SciMLBase.requireshessian(alg) || SciMLBase.requiresconshess(alg) || SciMLBase.requireslagh(alg)
 
 """
-    active_side(value, lower, upper) -> -1, 0, 1 or nothing
+    active_side(value, lower, upper, tolerance) -> -1, 0, 1 or nothing
 
-Return the bound at which `value` is: -1 for the lower one, 1 for the upper one, 0 when the
+Return the bound at which `value` is, to the relative `tolerance`: -1 for the lower one, 1 for the upper one, 0 when the
 two bounds are one number, and `nothing` when the value is at none.
 """
-function active_side(value, lower, upper)
-    near(bound) = isfinite(bound) && abs(value - bound) <= ACTIVE_TOLERANCE * max(1.0, abs(bound))
+function active_side(value, lower, upper, tolerance)
+    near(bound) = isfinite(bound) && abs(value - bound) <= tolerance * max(1.0, abs(bound))
     lower == upper && return 0
+    near(lower) && near(upper) && return value - lower <= upper - value ? -1 : 1
     near(lower) ? -1 : near(upper) ? 1 : nothing
 end
 
+"The bound at which each of the `values` is (see `active_side`)."
+active_sides(values, lower, upper, tolerance) = Union{Nothing,Int}[active_side(v, l, u, tolerance) for (v, l, u) in zip(values, lower, upper)]
+
 """
-    multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg) -> (lam_x, lam_g)
+    multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg, tolerance = ACTIVE_TOLERANCES[1]) -> (lam_x, lam_g)
 
 Return the multipliers of the bounds of the unknowns and of the constraints at the solution
 `x` of an optimization problem. The objective has the `gradient`, and the constraints have
 the values `g` and the Jacobian `J`. The multipliers have the signs of CasADi:
 `gradient + J' lam_g + lam_x = 0`, and a multiplier is positive at an upper bound and
-negative at a lower bound.
+negative at a lower bound. `tolerance` is that of `active_side`.
 
 The multiplier of a bound that is not active is exactly zero, because CasADi reads the
 active bounds from the signs of the multipliers when it differentiates the solution. The
@@ -2618,9 +2655,9 @@ others are the solution of the equation above by least squares. A bound whose mu
 then has the wrong sign, or is zero to rounding, is not active, and the equation is solved
 again without it.
 """
-function multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg)
+function multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg, tolerance = ACTIVE_TOLERANCES[1])
     nx, ng = length(x), length(g)
-    sides = Union{Nothing,Int}[[active_side(x[i], lbx[i], ubx[i]) for i in 1:nx]; [active_side(g[j], lbg[j], ubg[j]) for j in 1:ng]]
+    sides = [active_sides(x, lbx, ubx, tolerance); active_sides(g, lbg, ubg, tolerance)]
     active = findall(!isnothing, sides)
     least = MULTIPLIER_TOLERANCE * max(1.0, LinearAlgebra.norm(gradient, Inf))
     column(k) = k <= nx ? Float64.(1:nx .== k) : J[k-nx, :]
@@ -2632,6 +2669,43 @@ function multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg)
     lam[kept] = values
     @ensures all(iszero(lam[k]) for k in 1:nx+ng if sides[k] === nothing) "the multiplier of a bound that is not active must be zero"
     lam[1:nx], lam[nx+1:end]
+end
+
+"""
+    multipliers_at(derivatives, x, lbx, ubx, lbg, ubg) -> (lam_x, lam_g)
+
+Return the `multipliers` at the solution `x`, where `derivatives(x)` gives the gradient of
+the objective, the values of the constraints and their Jacobian.
+
+A solver of the interior-point kind stops at a distance from an active bound that is
+inversely proportional to the multiplier, so a bound with a small multiplier can be farther
+away than the first of `ACTIVE_TOLERANCES`. The equation of the multipliers then has a
+residual, and the function tries the bounds within each larger distance. It takes the
+derivatives at the nearest point where those bounds are reached: a bound that is only
+near the solution has a multiplier of the wrong sign there, and does not count. When no
+distance reduces the residual to a tenth, the solver stopped before it reached a
+solution, and the result is that of the first distance.
+"""
+function multipliers_at(derivatives, x, lbx, ubx, lbg, ubg)
+    nx = length(x)
+    gradient, g, J = derivatives(x)
+    residual(lam, gradient, J) = LinearAlgebra.norm(gradient + J' * lam[2] + lam[1], Inf) / max(1.0, LinearAlgebra.norm(gradient, Inf))
+    found = multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg)
+    limit = residual(found, gradient, J)
+    limit <= STATIONARITY_TOLERANCE && return found
+    for tolerance in ACTIVE_TOLERANCES[2:end]
+        # Loop invariant: the smaller distances left a residual of more than a tenth of `limit`.
+        sides = [active_sides(x, lbx, ubx, tolerance); active_sides(g, lbg, ubg, tolerance)]
+        active = findall(!isnothing, sides)
+        isempty(active) && continue
+        values, lower, upper = [x; g], [lbx; lbg], [ubx; ubg]
+        gaps = [(sides[k] == 1 ? upper[k] : lower[k]) - values[k] for k in active]
+        moved = x + LinearAlgebra.pinv([Matrix(1.0LinearAlgebra.I, nx, nx); J][active, :]) * gaps
+        there, g_there, J_there = derivatives(moved)
+        candidate = multipliers(there, J_there, moved, lbx, ubx, g_there, lbg, ubg)
+        residual(candidate, there, J_there) <= max(STATIONARITY_TOLERANCE, limit / 10) && return candidate
+    end
+    found
 end
 
 function (s::OptimizationSolver)(x0, p, lbx, ubx, lbg, ubg)
@@ -2647,10 +2721,13 @@ function (s::OptimizationSolver)(x0, p, lbx, ubx, lbg, ubg)
     code = solution.retcode
     SciMLBase.successful_retcode(code) || error("solver \"$(s.name)\": the solver stopped with the return code $code")
     x = Vector{Float64}(solution.u)
-    gradient, g, J = zeros(nx), zeros(ng), zeros(ng, nx)
-    f.grad(gradient, x, parameters)
-    ng == 0 || (f.cons(g, x, parameters); f.cons_j(J, x, parameters))
-    lam_x, lam_g = multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg)
+    function derivatives(x)
+        gradient, g, J = zeros(nx), zeros(ng), zeros(ng, nx)
+        f.grad(gradient, x, parameters)
+        ng == 0 || (f.cons(g, x, parameters); f.cons_j(J, x, parameters))
+        gradient, g, J
+    end
+    lam_x, lam_g = multipliers_at(derivatives, x, lbx, ubx, lbg, ubg)
     ng == 0 ? (x, lam_x) : (x, lam_x, lam_g)
 end
 

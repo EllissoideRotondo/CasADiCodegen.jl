@@ -23,7 +23,7 @@ Three keywords control the search:
 
 | Keyword | Default | Effect |
 |---|---|---|
-| `direction` | 0 | The change of sign: 1 from negative to positive, -1 the opposite, 0 both |
+| `direction` | 0 | The change of sign, in the direction of integration: 1 from negative to positive, -1 the opposite, 0 both |
 | `interp_points` | 10, as in SciML | The number of points of each step, besides its end, at which the solver looks for the change; 0 is faster, but can miss two changes of sign in one step |
 | `specialize` | `SciMLBase.FullSpecialize` | With `SciMLBase.AutoSpecialize`, after `import SciMLBase`, the solver compiles once for all event functions |
 

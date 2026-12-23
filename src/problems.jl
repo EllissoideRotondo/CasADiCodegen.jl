@@ -295,7 +295,8 @@ function event_functions(model, transition)
         given = MX[index, time, point[2:5]...]
         arguments = MX[casadi.nnz_in(transition, i) == 0 ? MX(casadi.sparsity_in(transition, i)) : piece(column_of(given[i+1]), 0, casadi.sparsity_in(transition, i)) for i in 0:5]
         made = as_list(casadi.call(transition, arguments, false, false))
-        after = MX[casadi.nnz_out(transition, o) == 0 ? after[o+1] : piece(column_of(made[o+1]), 0, casadi.sparsity_in(dae, o + 1)) for o in 0:1]
+        kept(o) = o >= casadi.n_out(transition) || casadi.nnz_out(transition, o) == 0
+        after = MX[kept(o) ? after[o+1] : piece(column_of(made[o+1]), 0, casadi.sparsity_in(dae, o + 1)) for o in 0:1]
     end
     consistent = nz1 == 0 ? after[2] : MX.sym("z_after", casadi.sparsity_in(dae, 2))
     seeds = [MX[MX.sym("d$(k)_" * casadi.name_in(dae, i)::String, casadi.sparsity_in(dae, i)) for i in 1:4] for k in 1:directions]

@@ -294,6 +294,19 @@ const AUTO = (; specialize = SciMLBase.AutoSpecialize)
         @test solution.u[2] ≈ arc(first_state, -0.2, 1.5) rtol = 1e-10
         @test_throws "the controls must have 2 numbers" SciMLBase.ODEProblem(grid, [0.4, -0.3], [1.7]; u = [0.5])
     end
+    # Bug: the interval of the controls followed the number of the changes, not the time. The state is the integral of the control.
+    @testset "the time gives the interval of the controls" begin
+        y = MX.sym("y")
+        problem(times, u; options...) = SciMLBase.ODEProblem(CC.integrator("sum", "cvodes", Dict("x" => y, "u" => c, "ode" => c), 0.0, times), [0.0]; u, AUTO..., options...)
+        reached(problem; options...) = reduce(vcat, SciMLBase.solve(problem, Vern9(); options...).u)
+        @test reached(problem([0.0, 0.5, 1.0], [1.0, 10.0, 100.0]))[end] ≈ 55.0
+        @test reached(problem([0.5, 0.5, 1.0], [1.0, 10.0, 100.0]))[end] ≈ 50.5
+        half = problem([0.5, 1.0], [1.0, 10.0])
+        @test reached(half; tstops = [0.25]) ≈ [0.5, 5.5]
+        @test reached(problem([0.5, 1.0], [1.0, 10.0]; tstops = [0.25])) ≈ [0.5, 5.5]
+        @test reached(SciMLBase.remake(half; tspan = (0.7, 1.0)))[end] ≈ 3.0
+        @test reached(SciMLBase.remake(half; tspan = (1.0, 0.0)); saveat = [0.0])[end] ≈ -5.5
+    end
     @testset "algebraic states give a mass matrix" begin
         z = MX.sym("z")
         # z = p x1 at each time, so that x1' = -z is a decay with the rate p.
