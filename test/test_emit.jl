@@ -135,6 +135,17 @@ end
     @test_throws ArgumentError generate_julia(demo_algorithm(), IOBuffer(); module_name = Symbol("not valid"))
 end
 
+@testset "an error leaves an existing source file unchanged" begin
+    path = joinpath(mktempdir(), "f.jl")
+    write(path, "the previous code")
+    for options in ((; module_name = Symbol("not valid")), (; methods = ()), (; name = :f), (; optlevel = 4))
+        @test_throws ArgumentError generate_julia(demo_algorithm(), path; options...)
+        @test read(path, String) == "the previous code"
+    end
+    @test generate_julia(demo_algorithm(), path; module_name = :Gen) == path
+    @test occursin("module Gen", read(path, String))
+end
+
 @testset "a name that the generated code uses itself is refused" begin
     x = SX.sym("x", 2)
     y = [exp(x[1]) + x[2], casadi.if_else(x[1] > 0, x[2], 3)]
@@ -145,6 +156,12 @@ end
     @test_throws "pass another `module_name`" written("Gen")
     @test_throws "pass another `name`" build_function(CasadiFunction("exp", [x], y))
     @test_throws "pass another `name`" build_function(CasadiFunction("exp", [x], y); expression = Val{false}, cache = mktempdir())
+    # The function on nonzeros, a helper of a helper, the table of a sparse result, and a keyword.
+    sparse_result = CasadiFunction("f", [x], [casadi.diag(x)])
+    for module_name in (:f_nonzeros!, :memories, :f_index_out1, :pattern_error, :end)
+        @test_throws "pass another `module_name`" generate_julia(sparse_result, IOBuffer(); module_name)
+    end
+    @test_throws "pass another `name`" written("memories")
     # A name of Base that the code does not use, and the runtime functions, which have no name.
     source = sprint(io -> generate_julia(CasadiFunction("sin", [x], y), io; module_name = :Gen))
     owner = Module()

@@ -327,6 +327,23 @@ base_names!(names::Set{Symbol}, s::Symbol) = isdefined(Base, s) ? push!(names, s
 base_names!(names::Set{Symbol}, ex::Expr) = foldl(base_names!, ex.head === :function ? ex.args[2:end] : ex.args; init = names)
 
 """
+    defined_names!(names, ex) -> names
+
+Add to `names` the functions, constants and types that the top-level code `ex` defines.
+"""
+defined_names!(names::Set{Symbol}, ex) = names
+function defined_names!(names::Set{Symbol}, ex::Expr)
+    ex.head in (:block, :toplevel, :macrocall, :const) && return foldl(defined_names!, ex.args; init = names)
+    ex.head in (:function, :(=), :struct) || return names
+    target = ex.args[ex.head === :struct ? 2 : 1]
+    while target isa Expr && target.head in (:where, :call, :curly, :(<:), :(::))
+        target = target.args[1]
+    end
+    target isa Symbol && push!(names, target)
+    names
+end
+
+"""
     check_names(alg, defined, definitions, others = ())
 
 Refuse a name of `defined`, the names that the code defines for the user, which the code
@@ -602,8 +619,10 @@ Throws an `ArgumentError`:
 - with `cache` or `optlevel` and `expression = Val{true}`, or an `optlevel` outside 0 to 3.
 
 `g` and `g!` throw an `ArgumentError` for a wrong number or size of arrays and for an array
-whose indices do not start at 1, and `g!` for
-an array of `res` that shares memory with an array of `arg`.
+whose indices do not start at 1. `g!` also throws an `ArgumentError` for a sparse matrix
+with another pattern than that of `f`, when that pattern has structural zeros, and for an
+array of `res` that shares memory with an array of `arg` or, for at most 16 results, with
+another array of `res`.
 
 # Examples
 ```jldoctest
