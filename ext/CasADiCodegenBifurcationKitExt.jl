@@ -159,6 +159,9 @@ and `R11` by finite differences.
 [`build_function`](@ref CasADiCodegen.build_function), and the other `options` to
 `BifurcationKit.BifurcationProblem`.
 
+Throws an `ArgumentError` if the CasADi options `is_diff_in` and `is_diff_out` of `f`
+disable a derivative that `jac` or `jet` asks for.
+
 # Examples
 ```julia
 x, μ = SX.sym("x"), SX.sym("μ")
@@ -175,6 +178,8 @@ function BifurcationKit.BifurcationProblem(f::CasADiCodegen.Function, u0, p, par
     S = sciml()
     @requires S !== nothing "BifurcationProblem: the extension for SciMLBase.jl is not loaded"
     @requires 2 <= casadi.n_in(f) <= 3 "BifurcationProblem: the function \"$(casadi.name(f))\" must have the arguments (u, p) or (u, p, t)"
+    S.check_derivatives("BifurcationProblem", f, 0; jac, jet)
+    S.check_derivatives("BifurcationProblem", f, 1; jet)
     g = autonomous(f)
     codegen = S.codegen_options(; chunk_size, split_above, optlevel, expand, cache)
     arguments, value, _ = S.vector_field("BifurcationProblem", g, 2)

@@ -2,6 +2,19 @@
 # and by the parameters, integrated together with x.
 
 """
+    check_differentiable(label, f, i; remedy = "")
+
+Throw an `ArgumentError` if the options `is_diff_in` and `is_diff_out` of `f` disable the
+derivatives of its first result by the argument `i`: 0 for the state, 1 for the parameters.
+CasADi takes such a derivative as zero in the call of an MX function, without an error. The
+message starts with `label` and ends with `remedy`.
+"""
+function check_differentiable(label, f::casadi.Function, i::Int; remedy = "")
+    @requires casadi.is_diff_in(f, i) "$label: the option `is_diff_in` of \"$(casadi.name(f))\" disables the derivatives by the $(i == 0 ? "state" : "parameters")$remedy"
+    @requires casadi.is_diff_out(f, 0) "$label: the option `is_diff_out` of \"$(casadi.name(f))\" disables the derivatives of its first result$remedy"
+end
+
+"""
     Variational
 
 The variational equations of a differential equation; `variational` makes one.
@@ -92,10 +105,8 @@ function variational(f::casadi.Function; order::Integer = 1, parameters::Bool = 
     n = casadi.size1_in(f, 0)
     @requires n >= 1 "$name: the state must have at least one element"
     @requires (casadi.size1_out(f, 0), casadi.size2_out(f, 0)) == (n, 1) "$name: the result must have the $n elements of the state"
-    # CasADi takes a disabled derivative as zero in the call of an MX function, without an error.
-    @requires casadi.is_diff_in(f, 0) "$name: the option `is_diff_in` disables the derivatives by the state"
-    @requires !parameters || casadi.is_diff_in(f, 1) "$name: the option `is_diff_in` disables the derivatives by the parameters"
-    @requires casadi.is_diff_out(f, 0) "$name: the option `is_diff_out` disables the derivatives of the result"
+    check_differentiable(name, f, 0)
+    parameters && check_differentiable(name, f, 1)
 
     # SX symbols for an SX function, so that its call gives expressions and not a call node.
     T = casadi.is_a(f, "SXFunction") ? SX : MX

@@ -1083,6 +1083,19 @@ function check_sparse(kind, sparse::Bool, jac::Bool, inplace::Bool, options)
 end
 
 """
+    check_derivatives(kind, f, i; keywords...)
+
+Throw an `ArgumentError` if `f` has its derivatives by the argument `i` disabled and one of
+the Boolean `keywords` of the constructor `kind` asks for them. The message names the
+keywords to set to `false`. An `f` without that argument or without a result passes: the
+constructor has its own message for it.
+"""
+function check_derivatives(kind, f::CasADiCodegen.Function, i::Int; keywords...)
+    asked = ["`$name = false`" for (name, value) in keywords if value]
+    isempty(asked) || i >= casadi.n_in(f) || casadi.n_out(f) == 0 || G.check_differentiable(kind, f, i; remedy = "; pass " * join(asked, " and "))
+end
+
+"""
     vector_field(kind, f, most; square = true) -> (arguments, value, observed)
 
 Return the arguments of `f` as symbols, its first result on them, which is a column vector
@@ -1094,6 +1107,7 @@ function vector_field(kind, f::CasADiCodegen.Function, most::Int; square::Bool =
     n = casadi.size1(casadi.sparsity_in(f, 0))
     m = square ? n : casadi.size1(casadi.sparsity_out(f, 0))
     @requires shape(casadi.sparsity_in(f, 0)) == (n, 1) && shape(casadi.sparsity_out(f, 0)) == (m, 1) "$kind: the first argument and the first result of \"$(casadi.name(f))\" must be column vectors$(square ? " of one size" : "")"
+    @requires casadi.n_in(f) < 3 || shape(casadi.sparsity_in(f, 2)) == (1, 1) "$kind: the time of \"$(casadi.name(f))\" must have one element"
     @requires all(casadi.size2(casadi.sparsity_out(f, o)) == 1 for o in 1:casadi.n_out(f)-1) "$kind: the other results of \"$(casadi.name(f))\" must be column vectors"
     arguments = symbols(f)
     values = casadi.n_out(f) == 1 ? [f(arguments...)] : collect(f(arguments...))
@@ -1318,7 +1332,8 @@ See [Use the generated code with SciML packages](@ref) for the naming rules.
 
 Throws an `ArgumentError` if a further result of `f` has no name to take (its arguments
 are not made of named symbols, or a name occurs twice), if `vjp_p = true` comes with a
-function `f(u)` without parameters, if `sparse = true` comes with
+function `f(u)` without parameters, if the CasADi options `is_diff_in` and `is_diff_out`
+of `f` disable a derivative that a keyword asks for, if `sparse = true` comes with
 `jac = false` or `inplace = false` or without SparseArrays.jl, or with `inplace = false` if
 an array has more than 1024 elements, which allows at most 32 states with `jac`.
 
@@ -1350,6 +1365,8 @@ function SciMLBase.ODEFunction(f::CasADiCodegen.Function; jac::Bool = true, para
                                initialization::Union{Nothing,CasADiCodegen.Function} = nothing,
                                solved_parameters::AbstractVector = Symbol[], options...)
     check_sparse("ODEFunction", sparse, jac, inplace, options)
+    check_derivatives("ODEFunction", f, 0; jac, jvp, vjp)
+    check_derivatives("ODEFunction", f, 1; paramjac, vjp_p)
     @requires initialization !== nothing || isempty(solved_parameters) "ODEFunction: solved_parameters needs initialization"
     @requires initialization === nothing || !haskey(options, :initialization_data) "ODEFunction: give initialization or initialization_data, not both"
     codegen = codegen_options(; chunk_size, split_above, optlevel, expand, cache)
@@ -1433,6 +1450,8 @@ function SciMLBase.SDEFunction(f::CasADiCodegen.Function, g::CasADiCodegen.Funct
                                specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
                                chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
     check_sparse("SDEFunction", sparse, jac, inplace, options)
+    check_derivatives("SDEFunction", f, 0; jac)
+    check_derivatives("SDEFunction", f, 1; paramjac)
     codegen = codegen_options(; chunk_size, split_above, optlevel, expand, cache)
     arguments, _, rhs, keywords = drift("SDEFunction", f, codegen; jac, paramjac, sparse, inplace, specialize, user_sys = haskey(options, :sys))
     SciMLBase.SDEFunction{inplace,specialize}(rhs, noise_function(f, g, arguments, inplace, codegen); keywords..., options...)
@@ -1943,6 +1962,10 @@ function initialization_data(f::CasADiCodegen.Function, conditions::CasADiCodege
     @requires casadi.n_in(conditions) == k && all(shape(casadi.sparsity_in(conditions, i)) == shape(casadi.sparsity_in(f, i)) for i in 0:k-1) &&
               casadi.n_out(conditions) >= 1 && casadi.size2(casadi.sparsity_out(conditions, 0)) == 1 "ODEFunction: the conditions \"$(casadi.name(conditions))\" must have the arguments of \"$(casadi.name(f))\" and a column vector as their first result"
     places = parameter_places(f, solved)
+    # The equations are the algebraic rows of `f` and the conditions; the unknowns are the state and the solved parameters.
+    for g in (isempty(algebraic_rows(mass)) ? (conditions,) : (f, conditions)), i in (isempty(places) ? (0,) : (0, 1))
+        G.check_differentiable("ODEFunction: the initialization", g, i)
+    end
     n, np = casadi.nnz_in(f, 0), k >= 2 ? casadi.nnz_in(f, 1) : 0
     fixed = setdiff(1:np, places)
     T = casadi.is_a(f, "SXFunction") && casadi.is_a(conditions, "SXFunction") ? CasADiCodegen.SX : CasADiCodegen.MX
@@ -1999,6 +2022,9 @@ they mean for `ODEFunction`, without the time; in place, the Jacobian also has t
 out-of-place method `jac(u, p)`. The other `options` go to
 `SciMLBase.NonlinearFunction`.
 
+Throws an `ArgumentError` if the CasADi options `is_diff_in` and `is_diff_out` of `f`
+disable a derivative that a keyword asks for.
+
 # Examples
 ```julia
 residual = CasADiCodegen.Function("r", [z, q], [equations])
@@ -2010,6 +2036,7 @@ function SciMLBase.NonlinearFunction(f::CasADiCodegen.Function; jac::Bool = true
                                      specialize::Type{<:SciMLBase.AbstractSpecialization} = SciMLBase.FullSpecialize,
                                      chunk_size = nothing, split_above = nothing, optlevel = nothing, expand::Bool = true, cache = false, options...)
     check_sparse("NonlinearFunction", sparse, jac, inplace, options)
+    check_derivatives("NonlinearFunction", f, 0; jac, jvp, vjp)
     codegen = codegen_options(; chunk_size, split_above, optlevel, expand, cache)
     arguments, value, observed = vector_field("NonlinearFunction", f, 2; square = false)
     wrap(name, expression; matrix = true) = sciml_function(name, arguments, expression, inplace; matrix, codegen...)
@@ -2067,6 +2094,9 @@ constraint.
 `SciMLBase.OptimizationFunction`. `x` must be a column vector, and the objective one number.
 The constraints must be a column vector.
 
+Throws an `ArgumentError` if the CasADi options `is_diff_in` and `is_diff_out` of
+`objective` or `constraints` disable the derivatives by `x`.
+
 # Examples
 ```julia
 using SparseArrays
@@ -2090,6 +2120,7 @@ function SciMLBase.OptimizationFunction(objective::CasADiCodegen.Function, const
     n = casadi.n_in(objective)
     @requires 1 <= n <= 2 && casadi.n_out(objective) == 1 && shape(casadi.sparsity_out(objective, 0)) == (1, 1) "OptimizationFunction: the objective must have 1 or 2 arguments and one number as its result"
     @requires casadi.size2(casadi.sparsity_in(objective, 0)) == 1 "OptimizationFunction: the unknown must be a column vector"
+    G.check_differentiable("OptimizationFunction", objective, 0)
     arguments = symbols(objective)
     x = arguments[1]
     cost = CasADiCodegen.densify(objective(arguments...))
@@ -2111,6 +2142,7 @@ function SciMLBase.OptimizationFunction(objective::CasADiCodegen.Function, const
     if constraints !== nothing
         @requires casadi.n_in(constraints) == n && casadi.n_out(constraints) == 1 && casadi.size2(casadi.sparsity_out(constraints, 0)) == 1 &&
                   all(shape(casadi.sparsity_in(constraints, i)) == shape(casadi.sparsity_in(objective, i)) for i in 0:n-1) "OptimizationFunction: the constraints must be a column vector and have the arguments of the objective"
+        G.check_differentiable("OptimizationFunction", constraints, 0)
         value = CasADiCodegen.densify(constraints(arguments...))
         J = CasADiCodegen.jacobian(value, x)
         given = (; given..., cons = call("cons", value, Val((casadi.size1(value),))), cons_j = call("cons_j", J, result(J)), prototype(:cons_jac_prototype, J)...,

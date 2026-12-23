@@ -751,3 +751,52 @@ end
     @test length(SciMLBase.ImplicitDiscreteFunction(CasADiCodegen.Function("r", [v, w], [vcat(v - w, v^2)])).resid_prototype) == 2
     @test_throws "the same size" SciMLBase.ImplicitDiscreteFunction(CasADiCodegen.Function("r", [v, vcat(w, z)], [v]))
 end
+
+# CasADi takes the derivatives that these options disable as zero in a call of an MX function.
+@testset "disabled derivatives" begin
+    x, p, t = MX.sym("x", 2), MX.sym("p", 2), MX.sym("t")
+    marked(result, option, flags) = CasADiCodegen.Function("f", [x, p, t], [result], Dict(option => flags))
+    pair(result, option, flags) = CasADiCodegen.Function("f", [x, p], [result], Dict(option => flags))
+    rates, u, q = p .* x .^ 2, [1.0, 2.0], [3.0, 4.0]
+    fixed_state, fixed_parameters = marked(rates, "is_diff_in", [false, true, true]), marked(rates, "is_diff_in", [true, false, true])
+    fixed_result, plain = marked(rates, "is_diff_out", [false]), marked(rates, "is_diff_out", [true])
+
+    @test_throws "the state; pass `jac = false` and `jvp = false`" SciMLBase.ODEFunction(fixed_state; jvp = true)
+    @test_throws "the parameters; pass `paramjac = false`" SciMLBase.ODEFunction(fixed_parameters)
+    @test_throws "`vjp_p = false`" SciMLBase.ODEFunction(fixed_parameters; paramjac = false, vjp_p = true)
+    @test_throws "is_diff_out" SciMLBase.ODEFunction(fixed_result)
+    # The derivatives that stay enabled are available.
+    @test SciMLBase.ODEFunction(fixed_parameters; paramjac = false).jac(u, q, 0.0) == [6.0 0.0; 0.0 16.0]
+    du = zeros(2)
+    SciMLBase.ODEFunction(fixed_result; jac = false, paramjac = false)(du, u, q, 0.0)
+    @test du == [3.0, 16.0]
+
+    @test_throws "SDEFunction" SciMLBase.SDEFunction(fixed_state, plain)
+    @test_throws "`paramjac = false`" SciMLBase.SDEFunction(fixed_parameters, plain)
+    # The noise is not differentiated.
+    @test SciMLBase.SDEFunction(plain, fixed_state).jac(u, q, 0.0) == [6.0 0.0; 0.0 16.0]
+
+    @test_throws "`vjp = false`" SciMLBase.NonlinearFunction(pair(rates, "is_diff_in", [false, true]); jac = false, vjp = true)
+    @test SciMLBase.NonlinearFunction(pair(rates, "is_diff_in", [true, false])).jac(u, q) == [6.0 0.0; 0.0 16.0]
+
+    cost, enabled = pair(sum(rates), "is_diff_in", [false, true]), pair(sum(rates), "is_diff_in", [true, false])
+    @test_throws "OptimizationFunction" SciMLBase.OptimizationFunction(cost)
+    @test_throws "OptimizationFunction" SciMLBase.OptimizationFunction(enabled, pair(rates, "is_diff_out", [false]))
+    @test SciMLBase.OptimizationFunction(enabled).grad(u, q) == [6.0, 16.0]
+
+    # The initialization differentiates the algebraic equations and the conditions by the state and the solved parameters.
+    start(f, c; options...) = SciMLBase.ODEFunction(f; jac = false, paramjac = false, initialization = c, options...)
+    mass_matrix = [1.0 0.0; 0.0 0.0]
+    condition = marked(x[1] - 1, "is_diff_in", [true, false, true])
+    @test_throws "the initialization" start(fixed_state, condition; mass_matrix)
+    @test_throws "the parameters" start(plain, condition; mass_matrix, solved_parameters = [1])
+    @test start(fixed_parameters, condition; mass_matrix).initialization_data !== nothing
+end
+
+@testset "ODEFunction checks the arguments and results" begin
+    x, p, t = MX.sym("x", 2), MX.sym("p", 2), MX.sym("t", 2)
+    f = CasADiCodegen.Function("f", [x, p, t], [x .* p])
+    @test_throws "the time" SciMLBase.ODEFunction(f)
+    @test_throws "the time" SciMLBase.DiscreteFunction(f)
+    @test_throws "at least one result" SciMLBase.ODEFunction(CasADiCodegen.Function("f", [x], MX[]))
+end
