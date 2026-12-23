@@ -13,6 +13,10 @@ using Test
 # The slowest groups come first, so that they do not start last.
 const GROUPS = ("integrator", "mx", "forms", "cache", "casadi", "emit", "nodes", "solvers", "switches", "optimization", "callback", "sciml", "bifurcation", "root", "api", "rules", "variational", "traced", "symbolics", "models", "quality")
 
+# `Pkg.test` forces bounds checks, with which Julia 1.12 compiles the code of the solvers several times
+# slower. The groups on 1.12 therefore run with the default, as in CI; on 1.13 they keep the forced checks.
+const BOUNDS = VERSION < v"1.13-" ? `--check-bounds=auto` : ``
+
 """
     run_group(group) -> (passed, seconds, output)
 
@@ -22,7 +26,7 @@ environment of this one. `passed` is true only when the process ended with no fa
 function run_group(group)
     @assert group in GROUPS "\"$group\" is not a group of tests; the groups are $(join(GROUPS, ", "))"
     output = IOBuffer()
-    command = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $(@__FILE__) --group $group`
+    command = `$(Base.julia_cmd()) $BOUNDS --startup-file=no --project=$(Base.active_project()) $(@__FILE__) --group $group`
     seconds = @elapsed process = run(pipeline(ignorestatus(command); stdout = output, stderr = output))
     (success(process), seconds, String(take!(output)))
 end
