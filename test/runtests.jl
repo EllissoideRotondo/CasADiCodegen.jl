@@ -5,7 +5,8 @@ using Test
 # the groups do not share. `Pkg.test("CasADiCodegen"; test_args = ["mx", "root"])` runs
 # the given groups only, and the environment variable CASADI_TEST_JOBS gives the
 # number of processes at the same time (the default is 6, or half of the
-# processor threads when that is less). With CASADI_TEST_VERBOSE set, each group
+# processor threads when that is less). CASADI_TEST_SKIP holds the names of groups,
+# separated by spaces, that a run of all groups leaves out. With CASADI_TEST_VERBOSE set, each group
 # prints the time of each of its test sets. With CASADI_TEST_EXHAUSTIVE set, the
 # groups also run the checks of the exhaustive tier (`EXHAUSTIVE` in helpers.jl):
 # slow cases of behaviors that the default run checks in a faster case.
@@ -42,7 +43,9 @@ if length(ARGS) == 2 && ARGS[1] == "--group"
         include("test_$(ARGS[2]).jl")
     end
 else
-    groups = isempty(ARGS) ? collect(GROUPS) : ARGS
+    skipped = split(get(ENV, "CASADI_TEST_SKIP", ""))
+    @assert issubset(skipped, GROUPS) "CASADI_TEST_SKIP holds $(join(skipped, " ")); the groups are $(join(GROUPS, ", "))"
+    groups = isempty(ARGS) ? collect(setdiff(GROUPS, skipped)) : ARGS
     jobs = parse(Int, get(ENV, "CASADI_TEST_JOBS", string(min(6, max(1, Sys.CPU_THREADS ÷ 2)))))
     @assert jobs >= 1 "CASADI_TEST_JOBS must be 1 or more"
     # Each group prints its time, so that a slow group is seen when it is added.

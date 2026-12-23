@@ -33,6 +33,10 @@ jobs:
           skip: LinearAlgebra, Libdl, SparseArrays, Test
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
+        env:
+          # The downgrade action writes the test packages into [deps] of Project.toml, which the
+          # check of Aqua.jl for stale dependencies reports. The CI workflow runs this group.
+          CASADI_TEST_SKIP: quality
         with:
           # The resolved lowest versions must stay; a resolve would move them up again.
           allow_reresolve: false
