@@ -41,6 +41,8 @@ function op_agrees(op, a, b)
     if op in (:OP_POW, :OP_CONSTPOW) && a < 0 && !isinteger(exponent) && (isinf(a) || isinf(exponent))
         return isnan(actual)
     end
+    # `^` of Julia loses the sign of -0.0 for an odd whole exponent outside -4096:24576; C keeps it.
+    op === :OP_POW && a === -0.0 && abs(b) > 4096 && return abs(expected) == abs(actual)
     # The C library of Windows rounds sin, cos, tan and pow less closely than Julia, which the
     # emitted code calls (sin(pi) and sin(1e300) differ in their leading digits), so there the
     # emitted value is compared with Julia's.
@@ -71,14 +73,15 @@ end
 
 @testset "property: each operation agrees with CasADi" begin
     @testset "$op" for op in sort!(collect(keys(OP_BUILDERS)))
-        @check max_examples = 50 op_agrees(Data.Just(op), test_float, test_float)
+        @check rng = fixed_rng() max_examples = 50 op_agrees(Data.Just(op), test_float, test_float)
     end
 end
 
 # The random search reaches infinities and other special values only rarely, so
 # every pair of them is also checked directly.
 const SPECIAL_VALUES = [0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 3.0, 2.5, -2.5, 1e-300, -1e-300,
-    5e-324, 1e300, -1e300, floatmax(), -floatmax(), Inf, -Inf, NaN, pi, -pi, pi / 2, 1 - eps(), -1 + eps()]
+    5e-324, 1e300, -1e300, floatmax(), -floatmax(), Inf, -Inf, NaN, pi, -pi, pi / 2, 1 - eps(), -1 + eps(),
+    2.0^31 + 1, -2.0^31 - 1]
 
 @testset "each operation agrees with CasADi on special values" begin
     @testset "$op" for op in sort!(collect(keys(OP_BUILDERS)))
@@ -123,7 +126,7 @@ include("interpreter.jl")
 const TREES, TREES_SKIPPED = Ref(0), Ref(0)
 
 @testset "property: exact trees and their Jacobians equal CasADi" begin
-    @check max_examples = 150 function tree_equals_casadi(
+    @check rng = fixed_rng() max_examples = 150 function tree_equals_casadi(
             steps = Data.Vectors(tree_step; min_size = 1, max_size = 25),
             constant = small_float,
             x = Data.Vectors(test_float; min_size = 3, max_size = 3),

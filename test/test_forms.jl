@@ -326,7 +326,7 @@ end
 end
 
 @testset "property: each form equals CasADi on random patterns" begin
-    @check max_examples = 20 function forms_equal_casadi(
+    @check rng = fixed_rng() max_examples = 20 function forms_equal_casadi(
             mask = Data.Vectors(Data.Booleans(); min_size = 9, max_size = 9),
             values = Data.Vectors(test_float; min_size = 12, max_size = 12),
             matrix = Data.Booleans(), chunk_size = Data.SampledFrom([2, 1000]))

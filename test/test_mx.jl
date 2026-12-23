@@ -438,7 +438,7 @@ end
     # A graph in which CasADi simplifies a step to a scalar.
     simplified = graph_function([(10, 2, 1), (2, 9, 29), (10, 1, 20)])
     @test isequal(mx_casadi(simplified, [[0.3, -1.2, 0.8], [0.5, 2.0, -0.7]]), mx_emitted(simplified, [[0.3, -1.2, 0.8], [0.5, 2.0, -0.7]]; chunk_size = 1))
-    @check max_examples = 80 function graph_equals_casadi(
+    @check rng = fixed_rng() max_examples = 80 function graph_equals_casadi(
             steps = Data.Vectors(graph_step; min_size = 1, max_size = 15),
             u = Data.Vectors(test_float; min_size = 3, max_size = 3),
             v = Data.Vectors(test_float; min_size = 3, max_size = 3),

@@ -84,7 +84,9 @@ package is refused at build time with a message that names the function and the 
   `sin`, `cos`, `tan` and `pow` less closely, and differs from Julia at large arguments
   (`sin(1e300)`) and in the leading digits of tiny results (`sin(π)`). On ARM, the C
   compiler of CasADi fuses some products and sums into one rounding, so a routine read
-  from its C code, such as `kron_contract`, can differ in the last bit.
+  from its C code, such as `kron_contract`, can differ in the last bit. A power of `-0.0`
+  with an odd whole exponent below -4096 or above 24576 gives `Inf` or `0.0`, where the C
+  library gives `-Inf` or `-0.0`.
 - CasADi converts a number to an integer, for the index of `conditional` and the place of
   an interpolant on an equidistant grid, with a cast of C, whose result for NaN or a value
   out of range depends on the processor; the generated code follows the processor that

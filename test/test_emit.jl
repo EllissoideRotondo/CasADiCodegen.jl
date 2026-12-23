@@ -220,7 +220,7 @@ end
 const float_gen = Data.Floats{Float64}()
 
 @testset "property: emitted forms equal the interpreter" begin
-    @check max_examples = 80 function emitted_equals_interpreter(
+    @check rng = fixed_rng() max_examples = 80 function emitted_equals_interpreter(
             steps = Data.Vectors(step_gen; min_size = 1, max_size = 40),
             constants = Data.Vectors(float_gen; min_size = 1, max_size = 4),
             x = Data.Vectors(float_gen; min_size = N_ARG, max_size = N_ARG),

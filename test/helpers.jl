@@ -51,6 +51,9 @@ const OP_BUILDERS = Dict{Symbol,Tuple{Int,Function}}(
     :OP_REMAINDER => (2, (x, y) -> casadi.remainder(x, y)),
 )
 
+"The random numbers of a property test: the same in each run, so that a run repeats the verdict of the last one."
+fixed_rng() = Supposition.Random.Xoshiro(1)
+
 # Whole range, plus values near the origin where most domains have their edges.
 # Every NaN is replaced by the ordinary quiet NaN: the generator also produces
 # signalling NaNs, for which C `fmin` and `fmax` return NaN instead of the other
