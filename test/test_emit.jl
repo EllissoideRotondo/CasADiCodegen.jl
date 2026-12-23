@@ -171,14 +171,15 @@ end
     @test build_function(CasadiFunction("exp", [x], y); expression = Val{false})[1]([0.5, 2.0]) == expected
 end
 
-@testset "a name that Julia cannot define is refused, and a keyword is quoted" begin
+@testset "a name that Julia cannot define is refused" begin
     x = SX.sym("x", 2)
     f = CasadiFunction("f", [x], [2 * x])
-    for name in (:ccall!, :cglobal!, :_!, :__!, :eval!, :include!)
+    for name in (:end!, :function!, :struct!, :ccall!, :cglobal!, :_!, :__!, :eval!, :include!)
         @test_throws "pass another `name`" generate_julia(f, IOBuffer(); module_name = :Gen, name)
         @test_throws "pass another `name`" build_function(f; name)
     end
-    for name in (:end, :function, :where, :struct)
+    # These words are reserved in a part of the syntax only.
+    for name in (:where, :outer, :mutable)
         owner = Module()
         Base.include_string(owner, sprint(io -> generate_julia(f, io; module_name = :Gen, name = Symbol(name, "!"))))
         @test Base.invokelatest(v -> getfield(owner.Gen, name)(v), [0.5, 2.0]) == [1.0, 4.0]

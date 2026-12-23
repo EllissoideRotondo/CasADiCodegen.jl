@@ -18,15 +18,16 @@ is_dense(sp::casadi.Sparsity) = casadi.nnz(sp) == casadi.size1(sp) * casadi.size
     outofplace_name(name) -> Symbol
 
 Return the name of the out-of-place function: `name` without its last character, which
-must be `!`. The rest must be a name that a module of generated code can define: it can be a
-keyword, which the source text quotes as `var"end"`, but not `ccall` or `_`.
+must be `!`. The rest must be a name that a module of generated code can define: not a
+reserved word such as `end`, and not `ccall` or `_`.
 """
 function outofplace_name(name::Symbol)
     text = string(name)
     @requires endswith(text, "!") && Base.isidentifier(chop(text)) "the name of the in-place function must end with \"!\", got \"$name\""
     base = Symbol(chop(text))
-    # Each module defines `eval` and `include`; lowering refuses the names that the syntax reserves.
-    definable = !(base in (:eval, :include)) && !Meta.isexpr(Meta.lower(@__MODULE__, :(function $base(x) end)), :error)
+    # Each module defines `eval` and `include`. A reserved word does not parse as a name, and Julia 1.12
+    # writes it without quotes; lowering refuses the other names that the syntax reserves.
+    definable = !(base in (:eval, :include)) && Meta.parse(string(base); raise = false) === base && !Meta.isexpr(Meta.lower(@__MODULE__, :(function $base(x) end)), :error)
     @requires definable "a Julia function cannot have the name `$base`; pass another `name`"
     base
 end
