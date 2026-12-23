@@ -81,7 +81,9 @@ the package generates code for them.
   that distance do not balance the gradient of the objective, it looks for further active
   bounds up to the distance ``10^{-3} \max(1, |\mathrm{bound}|)``. A bound whose multiplier
   is near the tolerance of the solver can stay undetected, so give the solver a tight
-  tolerance when the code uses the multipliers or the derivatives. It uses dense matrices
+  tolerance when the code uses the multipliers or the derivatives. When the gradients of
+  the active bounds are linearly dependent, the multipliers are not unique; the result is
+  one valid set, with zeros for the bounds that it does not need. The solver uses dense matrices
   and ignores the initial guesses of the multipliers and the options of the CasADi
   solver, such as those of `ipopt`; give these with the algorithm.
 - `generate_julia` writes the algorithm and its options to a source file, so they must be

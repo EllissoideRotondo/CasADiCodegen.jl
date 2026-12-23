@@ -386,6 +386,23 @@ const AUTO = (; specialize = SciMLBase.AutoSpecialize)
         @test reached(SciMLBase.remake(half; tspan = (0.7, 1.0)))[end] ≈ 3.0
         @test reached(SciMLBase.remake(half; tspan = (1.0, 0.0)); saveat = [0.0])[end] ≈ -5.5
     end
+    # Bug: the algebraic states kept the values of the last control, and the solver stopped at its check of them. The next
+    # solve then checked its initial state with the last control.
+    @testset "a change of the controls moves the algebraic states" begin
+        y, z = MX.sym("y"), MX.sym("z")
+        rule = CC.integrator("rule", "idas", Dict("x" => y, "z" => z, "u" => c, "ode" => -0.7y + z, "alg" => z - c - 0.1y), 0.0, [0.5, 1.0, 1.5])
+        problem = SciMLBase.ODEProblem(rule, [1.0]; z0 = [1.1], u = [1.0, -2.0, 0.5], AUTO...)
+        for pass in 1:2
+            solution = SciMLBase.solve(problem, Rodas5P(); abstol = 1e-10, reltol = 1e-10)
+            state = 1.0
+            for (k, control) in enumerate([1.0, -2.0, 0.5])
+                # y' = -0.6 y + c
+                state = state * exp(-0.3) + control / 0.6 * (1 - exp(-0.3))
+                @test solution.u[k][1] ≈ state atol = 1e-8
+            end
+            @test solution.u[end][2] ≈ 0.5 + 0.1state atol = 1e-8
+        end
+    end
     @testset "algebraic states give a mass matrix" begin
         z = MX.sym("z")
         # z = p x1 at each time, so that x1' = -z is a decay with the rate p.

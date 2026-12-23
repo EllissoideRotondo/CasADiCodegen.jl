@@ -2188,7 +2188,8 @@ Make the SciML problem of the CasADi integrator `I` (`cvodes`, `idas`, `rk` or
 - The parameters are `p` and then the controls of the current interval. `u` has one block
   of controls per output time of `I`, as for CasADi's integrators: block `k` holds
   from output time `k - 1`, or from the initial time, to output time `k`. With more than
-  one block the problem has a callback that changes the controls at each output time.
+  one block the problem has a callback that changes the controls at each output time, and
+  the algebraic states with them.
 - The time span is from the initial time of `I` to its last output time. The output times
   are the option `saveat`, so the solution has one state per output time of `I`.
 - The tolerances of `cvodes` and of `idas` are the options `abstol` and `reltol`.
@@ -2230,15 +2231,15 @@ function SciMLBase.ODEProblem(I::CasADiCodegen.Function, x0::AbstractVector{<:Re
     controls = reshape(float(collect(u)), model.nu, intervals)
     first_controls = controls[:, control_interval(model.times, model.t0, 1)]
     callback = get(options, :callback, nothing)
+    rhs = model.nz == 0 ? G.RightSide(nothing) : G.emitted_right_side(model)
     if model.events > 0
         transition = casadi.has_function(I, "transition") ? casadi.get_function(I, "transition") : nothing
         events = G.event_functions(model, transition)
         emitted(g) = G.Emitted(G.build_function(g; expression = Val{false}, nonzeros = true), g, :nonzeros)
-        rhs = model.nz == 0 ? G.RightSide(nothing) : G.emitted_right_side(model)
         found = event_callback(model.name, rhs, emitted(events.zero), emitted(events.jump), model.events, Ref(0), typemax(Int))
         callback = callback === nothing ? found : SciMLBase.CallbackSet(found, callback)
     end
-    model.nu > 0 && intervals > 1 && (callback = control_changes(controls, model.times, model.np, callback))
+    model.nu > 0 && intervals > 1 && (callback = control_changes(controls, first_controls, model.times, model.np, rhs, callback))
     changes = callback === nothing ? (;) : (; callback)
     SciMLBase.ODEProblem(f, float([x0; z0; zeros(model.nq)]), (model.t0, model.times[end]), float([p; first_controls]);
                          saveat = model.times, model.tolerances..., options..., changes...)
@@ -2461,21 +2462,25 @@ control_interval(times, t, direction) =
     clamp(direction < 0 ? searchsortedfirst(times, t) : searchsortedlast(times, t) + 1, 1, length(times))
 
 """
-    control_changes(controls, times, np, callback) -> SciML callback
+    control_changes(controls, first_controls, times, np, rhs, callback) -> SciML callback
 
 Return the callback of a problem whose controls are constant between the output times
 `times`. Column `k` of `controls` holds until `times[k]`. The controls of the current
 interval are the parameters after the first `np`. The callback writes them at the start of
 a solve and at each output time. It makes the solver stop at each output time, so that no
 step crosses a jump of the right side, whatever the time span and the `tstops` of the
-solve. `callback` is a callback of the user or `nothing`; it runs after the change of the
+solve. After each change the algebraic states satisfy the equations of `rhs` with the new
+controls (see `CasADiCodegen.Codegen.consistent!`). At the end of a solve it writes the first
+controls again, because the next solve checks its initial state before any callback runs.
+`callback` is a callback of the user or `nothing`; it runs after the change of the
 controls.
 """
-function control_changes(controls::Matrix{Float64}, times::Vector{Float64}, np::Int, callback)
+function control_changes(controls::Matrix{Float64}, first_controls::Vector{Float64}, times::Vector{Float64}, np::Int, rhs::G.RightSide, callback)
     slots = np+1:np+size(controls, 1)
     function change!(integrator)
         k = control_interval(times, integrator.t, integrator.tdir)
         integrator.p[slots] .= view(controls, :, k)
+        G.consistent!(integrator.u, rhs, integrator.p, integrator.t)
         nothing
     end
     function start!(_, _, t, integrator)
@@ -2483,7 +2488,8 @@ function control_changes(controls::Matrix{Float64}, times::Vector{Float64}, np::
         first, last = minmax(t, integrator.sol.prob.tspan[2])
         foreach(stop -> first < stop < last && SciMLBase.add_tstop!(integrator, stop), unique(times))
     end
-    change = SciMLBase.DiscreteCallback((_, t, _) -> t in times, change!; initialize = start!, save_positions = (false, false))
+    restore!(_, _, _, integrator) = (integrator.p[slots] .= first_controls; nothing)
+    change = SciMLBase.DiscreteCallback((_, t, _) -> t in times, change!; initialize = start!, finalize = restore!, save_positions = (false, false))
     callback === nothing ? change : SciMLBase.CallbackSet(change, callback)
 end
 
@@ -2812,24 +2818,74 @@ negative at a lower bound. `tolerance` is that of `active_side`.
 
 The multiplier of a bound that is not active is exactly zero, because CasADi reads the
 active bounds from the signs of the multipliers when it differentiates the solution. The
-others are the solution of the equation above by least squares. A bound whose multiplier
-then has the wrong sign, or is zero to rounding, is not active, and the equation is solved
-again without it.
+others are the solution of the equation above by least squares, among the values with the
+right signs (see `signed_least_squares`). A multiplier that is zero to rounding is zero.
+When the gradients of the active bounds depend on each other, the multipliers are not
+unique, and the result is one solution, with zeros for the bounds that it does not need.
 """
 function multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg, tolerance = ACTIVE_TOLERANCES[1])
     nx, ng = length(x), length(g)
     sides = [active_sides(x, lbx, ubx, tolerance); active_sides(g, lbg, ubg, tolerance)]
     active = findall(!isnothing, sides)
     least = MULTIPLIER_TOLERANCE * max(1.0, LinearAlgebra.norm(gradient, Inf))
-    column(k) = k <= nx ? Float64.(1:nx .== k) : J[k-nx, :]
-    solved(set) = isempty(set) ? Float64[] : LinearAlgebra.qr(reduce(hcat, map(column, set)), LinearAlgebra.ColumnNorm()) \ -gradient
-    values = solved(active)
-    kept = [k for (k, value) in zip(active, values) if sides[k] == 0 || (sign(value) == sides[k] && abs(value) > least)]
-    length(kept) == length(active) || (values = solved(kept))
+    columns = [Matrix(1.0LinearAlgebra.I, nx, nx) J'][:, active]
     lam = zeros(nx + ng)
-    lam[kept] = values
-    @ensures all(iszero(lam[k]) for k in 1:nx+ng if sides[k] === nothing) "the multiplier of a bound that is not active must be zero"
+    lam[active] = signed_least_squares(columns, -gradient, Int[sides[k] for k in active], least)
+    @ensures all(k -> iszero(lam[k]) || sides[k] == 0 || sign(lam[k]) == sides[k], active) "a multiplier must have the sign of its bound"
     lam[1:nx], lam[nx+1:end]
+end
+
+"""
+    signed_least_squares(A, b, signs, least) -> x
+
+Return the `x` that minimizes the norm of `A * x - b`, where `x[k]` is zero or has the sign
+`signs[k]`, and any value when `signs[k]` is 0. An `x[k]` with a sign and a size of at most
+`least` is zero.
+
+The method is that of Lawson and Hanson (Solving Least Squares Problems, 1974, chapter 23).
+The columns with a sign that it uses are linearly independent. Throws an error when the
+method does not end in `10 * (length(x) + 1)` steps.
+"""
+function signed_least_squares(A::Matrix{Float64}, b::Vector{Float64}, signs::Vector{Int}, least::Float64)
+    n = length(signs)
+    solved(set) = isempty(set) ? Float64[] : LinearAlgebra.qr(A[:, set], LinearAlgebra.ColumnNorm()) \ b
+    x, used, refused = zeros(n), signs .== 0, falses(n)
+    x[used] = solved(findall(used))
+    # The change of `x[k]` alone that minimizes the norm, in the direction of its sign.
+    gain(k, rest) = used[k] || refused[k] ? 0.0 : signs[k] * LinearAlgebra.dot(view(A, :, k), rest) / max(sum(abs2, view(A, :, k)), floatmin())
+    for _ in 1:10(n + 1)
+        # Loop invariant: `x` is zero outside `used`, each value has its sign, and `x[used]` is the least-squares solution.
+        rest = b - A * x
+        gains = Float64[gain(k, rest) for k in 1:n]
+        if all(<=(least), gains)
+            small = [k for k in 1:n if signs[k] != 0 && 0 < abs(x[k]) <= least]
+            isempty(small) && return x
+            used[small] .= false
+            fill!(x, 0.0)
+            set = findall(used)
+            x[set] = solved(set)
+            foreach(k -> signs[k] * x[k] < 0 && (x[k] = 0.0), set)
+            return x
+        end
+        entering = argmax(gains)
+        used[entering] = true
+        while true
+            # Loop invariant: each value of `x` has its sign. Each pass removes a column, so the loop ends.
+            set = findall(used)
+            next = zeros(n)
+            next[set] = solved(set)
+            wrong = [k for k in set if signs[k] != 0 && signs[k] * next[k] <= 0]
+            isempty(wrong) && (x = next; fill!(refused, false); break)
+            # A gain that is only rounding: the column stays out until `x` changes.
+            iszero(x[entering]) && entering in wrong && (used[entering] = false; refused[entering] = true; break)
+            step, first_zero = findmin(k -> x[k] == next[k] ? 0.0 : x[k] / (x[k] - next[k]), wrong)
+            x += step * (next - x)
+            for k in set
+                signs[k] != 0 && (k == wrong[first_zero] || signs[k] * x[k] <= 0) && (used[k] = false; x[k] = 0.0)
+            end
+        end
+    end
+    error("the multipliers of the solution: the least-squares method did not end")
 end
 
 """

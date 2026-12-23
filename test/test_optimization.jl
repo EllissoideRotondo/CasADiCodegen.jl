@@ -130,6 +130,17 @@ end
     # A constraint at its bound shares the gradient with the bound of an unknown.
     lam_x, lam_g = multipliers([-1.0, -3.0], [1.0 1.0], [1.0, 1.0], [-Inf, -Inf], [Inf, 1.0], [2.0], [-Inf], [2.0])
     @test lam_x ≈ [0.0, 2.0] && lam_g ≈ [1.0]
+    # Bug: with more active constraints than unknowns, a multiplier had the wrong sign or the equation had a residual.
+    for (gradient, J) in (([3.0, -4.0], [2.0 1.0; 0.0 1.0; 1.0 0.0; -1.0 1.0]), ([1.0, 2.0], [0.0 2.0; 1.0 0.0; -2.0 -2.0]))
+        m = size(J, 1)
+        for side in (1, -1)
+            free = fill(side * Inf, m)
+            lower, upper = side == 1 ? (-free, zeros(m)) : (zeros(m), -free)
+            lam_x, lam_g = multipliers(side * gradient, J, zeros(2), [-1.0, -1.0], [1.0, 1.0], zeros(m), lower, upper)
+            @test all(>=(0), side * lam_g) && iszero(lam_x)
+            @test side * gradient + J' * lam_g ≈ zeros(2) atol = 1e-12
+        end
+    end
 end
 
 @testset "the problem of the solver, solved by the user" begin
