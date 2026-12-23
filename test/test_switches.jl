@@ -1,6 +1,7 @@
 # Right sides that switch on the state: the check of an integrator for operations whose
 # derivatives miss the jump of the STM at the switching time, and the smooth helpers.
 include("ode_helpers.jl")
+using StaticArrays: SVector
 using CasADiCodegen: Solvers, Solver, smooth_step, smooth_sign, smooth_abs, smooth_max, smooth_min
 const K = CasADiCodegen.Codegen
 

@@ -220,7 +220,7 @@ function jet_functions(S, arguments, value, k::Int, codegen)
     by_parameter = CasADiCodegen.densify(CasADiCodegen.jacobian(value, p)[:, k])
     mixed = casadi.jtimes(by_parameter, x, dx[1])
     generated(name, directions, expression) =
-        Derivative(S.inplace("bifurcation_" * name, [x, p, dx[1:directions]...], CasADiCodegen.densify(expression); codegen...), n)
+        Derivative(S.inplace_form("bifurcation_" * name, [x, p, dx[1:directions]...], CasADiCodegen.densify(expression); codegen...), n)
     d2F, d3F = generated("d2F", 2, second), generated("d3F", 3, third)
     (; jvp = generated("jvp", 1, first), d2F, d3F,
        R01 = generated("R01", 0, by_parameter), R11 = generated("R11", 1, mixed))

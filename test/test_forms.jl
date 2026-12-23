@@ -1,5 +1,6 @@
 # In-place and out-of-place functions on arrays in matrix shape.
 using StaticArrays
+import LinearAlgebra
 using RuntimeGeneratedFunctions: RuntimeGeneratedFunction
 import ForwardDiff
 using SparseArrays
