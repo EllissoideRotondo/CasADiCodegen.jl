@@ -695,7 +695,10 @@ end
 
 bspline_table(data) = Int[data.n; data.m; data.offsets; data.degrees; data.strides; data.lookup]
 
-bspline_scratch(data) = sum(data.degrees .+ 1) + maximum(data.degrees)
+"True when the B-spline is the derivative of a constant spline. CasADi gives it a negative degree; its value is zero."
+is_zero_spline(data) = any(<(0), data.degrees)
+
+bspline_scratch(data) = is_zero_spline(data) ? 0 : sum(data.degrees .+ 1) + maximum(data.degrees)
 
 """
     bspline_value(data, x, c) -> Vector{Float64}
@@ -720,9 +723,11 @@ coefficients `c`, which are `nothing` when the tables hold them.
 
 The points lie in a knot span, at the first and the last knot, and out of
 range. A spline of degree zero is checked in a span only: at a knot CasADi
-writes out of its work space, and the result is not defined.
+writes out of its work space, and the result is not defined. A spline of negative
+degree has no check, because CasADi writes out of its work space at every point.
 """
 function check_bspline(data, reference)
+    is_zero_spline(data) && return nothing
     span(d) = data.knots[data.offsets[d]+1:data.offsets[d+1]]
     count = data.strides[end] * (length(span(data.n)) - data.degrees[end] - 1)
     c = data.coefficients === nothing ? [sin(0.7 * k) + 0.1 * k for k in 1:count] : nothing

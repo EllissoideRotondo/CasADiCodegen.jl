@@ -160,6 +160,7 @@ function (s::NewtonCall)(arguments::Vararg{Any,N}) where {N}
     while true
         # Loop invariant: `m.x` is the iterate after `iteration` evaluations of the Jacobian.
         if iteration >= s.max_iter && !converged
+            iteration == 0 && s.residual(m.res_trial, at(m.x))      # a limit of zero: the other results are those at the first guess
             success = false
             break
         end

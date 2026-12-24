@@ -90,6 +90,22 @@ const SPLINE_KNOTS = [[0.0, 0, 0, 1, 2.5, 3, 3, 3], [0.0, 0, 1, 2, 2]]       # d
         points = degree == 0 ? (0.5, 1.2, 3.9, -1.0, 5.0) : (0.0, 0.5, 1.0, 1.2, 1.5, 3.9, 4.0, -1.0, 5.0)
         @test all(all_agree(evaluated(g, f, [[p]]), mx_casadi(f, [[p]])) for p in points)
     end
+    # CasADi gives the derivative of a constant spline the degree -1 and writes out of its work space when
+    # it evaluates it, so the reference is the exact value, zero.
+    @testset "the derivative of a constant spline" begin
+        t = MX.sym("t")
+        slope = casadi.jacobian(casadi.bspline(t, casadi.DM([0.0, 1.0, 3.0]), [[0.0, 0.0, 1.0, 2.0, 2.0]], [1], 1, Dict()), t)
+        f = CasADiCodegen.Function("curve", [t], [slope, casadi.jacobian(slope, t)])
+        @test all(evaluated(native(f), f, [[p]]) == [[p < 1 ? 1.0 : 2.0], [0.0]] for p in (0.0, 0.5, 1.0, 1.5))
+        @test written(f, [[0.5]]) == [[1.0], [0.0]]
+        # Two dimensions, of which one is differentiated twice, with coefficients that are an argument.
+        value = casadi.bspline(x, c, SPLINE_KNOTS, [2, 1], 2, Dict())
+        second = casadi.jacobian(casadi.jacobian(value, x)[:, 2], x)
+        h = CasADiCodegen.Function("surface", [x, c], [second])
+        result = reshape(only(evaluated(native(h), h, [[0.4, 0.3], coefficients])), 2, 2)
+        mixed = CasADiCodegen.Function("mixed", [x, c], [casadi.jacobian(casadi.jacobian(value, x)[:, 1], x)[:, 2]])
+        @test agree(result[:, 1], only(mx_casadi(mixed, [[0.4, 0.3], coefficients]))) && result[:, 2] == [0.0, 0.0]
+    end
 end
 
 @testset "place in a grid, lookup $mode" for mode in ("linear", "exact", "binary")
@@ -502,6 +518,9 @@ end
     @test_throws "the Newton rootfinder \"limited\" failed" evaluated(native(limited(Dict("max_iter" => 1))), limited(Dict("max_iter" => 1)), [[2.0], [3.0, 1.0]])
     quiet = limited(Dict("max_iter" => 1, "error_on_fail" => false))
     @test all_agree(evaluated(native(quiet), quiet, [[2.0], [3.0, 1.0]]), mx_casadi(quiet, [[2.0], [3.0, 1.0]]); rtol = 1e-12)
+    # Without an iteration, the root is the first guess, and the other result is its value there. CasADi leaves the latter undefined.
+    none = limited(Dict("max_iter" => 0, "error_on_fail" => false))
+    @test evaluated(native(none), none, [[2.0], [3.0, 1.0]]) == [[6.0, 2.0], [3.0, 1.0]]
     # No step above the tolerance makes this residual smaller, so the line search fails as that of CasADi does.
     stuck = casadi.rootfinder("stuck", "newton", CasADiCodegen.Function("r", [a], [a^2 + 1]), Dict("error_on_fail" => false, "abstolStep" => 1.0))
     h = CasADiCodegen.Function("h", [a], [stuck(a)])

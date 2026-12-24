@@ -488,7 +488,9 @@ operation go to the index table.
 function table_statements(em::Emission, ins::MXInstruction, out, at, sizes, n, scratch)
     op, data = ins.op, ins.data
     helper(name) = em.ref(:Helpers, name)
-    if op === :OP_BSPLINE
+    if op === :OP_BSPLINE && is_zero_spline(data)
+        Any[loop(n, i -> :($(element(out, i)) = zero(eltype(w))))...]
+    elseif op === :OP_BSPLINE
         knots, table = length(em.constants), length(em.indices)
         append!(em.constants, data.knots)
         append!(em.indices, bspline_table(data))
