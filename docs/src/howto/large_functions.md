@@ -69,7 +69,9 @@ deleted at any time.
 - The caller of `build_function` must call the functions with `Base.invokelatest`.
 - A Julia function in the graph must be a named function of a package.
 - The package holds the path of the compiled library of an external function, not the
-  library: keep the file at that path.
+  library: keep the file at that path. After a change of the library, start a new Julia
+  session or give the file another name, because a session keeps the library that it opened.
+  After a change of the sizes of its inputs or outputs, call `build_function` again.
 - Structural zeros in an input or output require SparseArrays in the environment.
 
 ## Keep bounds checks off in tests

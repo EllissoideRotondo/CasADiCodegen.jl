@@ -390,7 +390,7 @@ object_source(writer::SourceWriter, r::Remembered) =
     :($(codegen_path(writer, :Remembered))($(source(writer, r.sensitivity)), $(source(writer, r.run))))
 object_source(writer::SourceWriter, n::NestedCall) = :($(codegen_path(writer, :NestedCall))($(source(writer, n.f))))
 object_source(writer::SourceWriter, e::ExternalCall) =
-    :($(codegen_path(writer, :ExternalCall))($(e.name), $(e.library), $(value_source(writer, e.nnz_in)), $(value_source(writer, e.nnz_out))))
+    :($(codegen_path(writer, :ExternalCall))($(e.name), $(e.library), $(value_source(writer, e.nnz_in)), $(value_source(writer, e.nnz_out)), $(value_source(writer, e.config_args))))
 object_source(writer::SourceWriter, s::NewtonCall) =
     :($(codegen_path(writer, :NewtonCall))($(s.name), $(source(writer, s.step)), $(source(writer, s.residual)), $(s.n), $(value_source(writer, s.rows)),
         $(value_source(writer, s.columns)), $(s.iin), $(s.iout), $(value_source(writer, s.nnz_in)), $(value_source(writer, s.nnz_out)), $(s.max_iter), $(s.abstol), $(s.abstol_step), $(s.line_search), $(s.error_on_fail)))

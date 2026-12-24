@@ -599,3 +599,28 @@ Base.@propagate_inbounds Base.setindex!(v::ZeroBased, x, i::Int) = (v.data[i+1] 
         @test iszero(out) && iszero(offset.data)
     end
 end
+
+@testset "names of modules and functions" begin
+    x = SX.sym("x", 2)
+    f = CasADiCodegen.Function("Model", [x], [x[1] * x[2]])
+    @test occursin("module ModelModule\n", sprint(io -> generate_julia(f, io)))
+    @test occursin("module Model\n", sprint(io -> generate_julia(f, io; name = :g!)))
+    typed = CasADiCodegen.Function("Vector", [x], [x[1] * x[2]])
+    @test_throws "`Vector` is a type of Julia" generate_julia(typed, IOBuffer(); module_name = :M)
+    @test_throws "`Vector` is a type of Julia" build_function(typed)
+    @test build_function(typed; expression = Val{false})[1]([2.0, 3.0]) == [6.0]
+end
+
+@testset "many inputs and many outputs" begin
+    n = 90
+    x = [SX.sym("x$i") for i in 1:n]
+    f = CasADiCodegen.Function("big", x, [x[i] * i for i in 1:n])
+    # The depth of the code does not grow with the number of pairs.
+    depth(ex) = ex isa Expr ? 1 + maximum(depth, ex.args; init = 0) : 0
+    @test depth(build_function(f)) < 60
+    code = Module()
+    Base.include_string(code, sprint(io -> generate_julia(f, io; methods = (:inplace,))))
+    results, arguments = Tuple(zeros(1) for _ in 1:n), Tuple([1.0] for _ in 1:n)
+    @test Base.invokelatest(code.Big.big!, results, arguments) == Tuple([float(i)] for i in 1:n)
+    @test_throws "big" Base.invokelatest(code.Big.big!, (results[1:end-1]..., arguments[3]), arguments)
+end

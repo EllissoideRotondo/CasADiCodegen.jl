@@ -49,19 +49,26 @@ count_checks(alg, ref) = Any[
 """
     aliasing_check(alg, ref) -> Vector{Expr}
 
-The statement that refuses a result array that shares memory with an argument array, or
-with another result array: the code reads the arguments in place while it writes the
-results, and zeroes a sparse result first. The number of pairs of results is quadratic in
-the number of results, so above `RESULT_PAIRS_LIMIT` results these pairs are not compared. Each pair is a term of its own, so that a tuple of arrays of several types needs
+The statements, one for each result, that refuse a result array that shares memory with an
+argument array, or with another result array: the code reads the arguments in place while it
+writes the results, and zeroes a sparse result first. The number of pairs of results is
+quadratic in the number of results, so above `RESULT_PAIRS_LIMIT` results these pairs are not
+compared. Each pair is a term of its own, so that a tuple of arrays of several types needs
 no dynamic call.
 """
 function aliasing_check(alg, ref)
-    terms = [:($(ref(:Helpers, :aliased))(res[$j], arg[$i])) for j in eachindex(alg.sparsity_out) for i in eachindex(alg.sparsity_in)]
     n = length(alg.sparsity_out)
-    n <= RESULT_PAIRS_LIMIT && append!(terms, (:($(ref(:Helpers, :aliased))(res[$j], res[$k])) for j in 1:n for k in j+1:n))
-    isempty(terms) && return Any[]
-    Any[:($(foldl((a, b) -> :($a || $b), terms)) && $(ref(:Helpers, :alias_error))($(alg.name)))]
+    checks = Any[]
+    for j in 1:n
+        terms = Any[:($(ref(:Helpers, :aliased))(res[$j], arg[$i])) for i in eachindex(alg.sparsity_in)]
+        n <= RESULT_PAIRS_LIMIT && append!(terms, (:($(ref(:Helpers, :aliased))(res[$j], res[$k])) for k in j+1:n))
+        isempty(terms) || push!(checks, :($(any_of(terms)) && $(ref(:Helpers, :alias_error))($(alg.name))))
+    end
+    checks
 end
+
+"The expression `a || b || ...` of `terms` as a balanced tree: the depth of a chain of thousands of terms overflows the stack of the printer and of the parser."
+any_of(terms) = length(terms) == 1 ? only(terms) : (half = length(terms) ÷ 2; :($(any_of(terms[1:half])) || $(any_of(terms[half+1:end]))))
 
 "Largest number of results whose pairs `aliasing_check` compares; 16 results have 120 pairs."
 const RESULT_PAIRS_LIMIT = 16
@@ -80,7 +87,7 @@ function axes_check(alg, ref; results::Bool)
     terms = [:($(ref(:Helpers, :offset))(arg[$i])) for i in eachindex(alg.nnz_in)]
     results && append!(terms, (:($(ref(:Helpers, :offset))(res[$j])) for j in eachindex(alg.nnz_out)))
     isempty(terms) && return Any[]
-    Any[:($(foldl((a, b) -> :($a || $b), terms)) && $(ref(:Helpers, :axes_error))($(alg.name)))]
+    Any[:($(any_of(terms)) && $(ref(:Helpers, :axes_error))($(alg.name)))]
 end
 
 zero_fills(alg) = Any[:(fill!(res[$j], 0)) for (j, sp) in enumerate(alg.sparsity_out) if !is_dense(sp)]

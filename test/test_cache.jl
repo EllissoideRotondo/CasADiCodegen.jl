@@ -217,3 +217,12 @@ end
     project = read(joinpath(directory, only(readdir(directory)), "Project.toml"), String)
     @test occursin("SciMLBase = ", project) && occursin("OrdinaryDiffEqVerner = ", project)
 end
+
+@testset "cache: names that the module of the cache needs" begin
+    x = SX.sym("x", 2)
+    f = CasADiCodegen.Function("f", [x], [x[1] * x[2]])
+    g = build_function(f; nonzeros = true, name = :foo, expression = Val{false}, cache = mktempdir())
+    @test Base.invokelatest(g, [zeros(1)], ([2.0, 3.0],)) == [[6.0]]
+    named = CasADiCodegen.Function("Generated", [x], [x[1] * x[2]])
+    @test Base.invokelatest(build_function(named; expression = Val{false}, cache = mktempdir())[1], [2.0, 3.0]) == [6.0]
+end

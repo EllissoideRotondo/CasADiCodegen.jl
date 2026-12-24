@@ -346,6 +346,9 @@ end
     end
 end
 
+"Write the C code `text` to the file `name.c` in `directory` and return its path."
+write_source(directory, name, text) = (path = joinpath(directory, name * ".c"); write(path, text); path)
+
 # A function of a compiled library is called directly. The library here is the
 # C code that CasADi generates for a function, compiled with the C compiler of
 # the machine; without a compiler the scenario is skipped.
@@ -407,6 +410,54 @@ end
             """)
         run(`$compiler -shared -fPIC $(joinpath(directory, "busy.c")) -o $(joinpath(directory, "libbusy.so"))`)
         @test_throws "\"busy\" gave no memory object" K.ExternalCall("busy", joinpath(directory, "libbusy.so"), [1], [1])([1.0])
+        @testset "a relative path in another directory" begin
+            first_place, second_place = (mkdir(joinpath(directory, name)) for name in ("first", "second"))
+            for (place, factor) in ((first_place, 3), (second_place, 5))
+                run(`$compiler -shared -fPIC -DFACTOR=$factor $(write_source(place, "rel", "int rel(const double** arg, double** res, long long* iw, double* w, int mem) { res[0][0] = FACTOR * arg[0][0]; return 0; }")) -o $(joinpath(place, "librel.so"))`)
+            end
+            rel = cd(() -> casadi.external("rel", "./librel.so"), first_place)
+            @test cd(() -> native(rel)([zeros(1)], ([1.0],)), first_place) == [[3.0]]
+            @test_throws "give `external` an absolute path" cd(() -> native(rel), second_place)
+            @test_throws "the absolute path" cd(() -> native(rel), directory)
+        end
+        @testset "a library with a configuration" begin
+            source = write_source(directory, "cfg", """
+                #include <stdlib.h>
+                static double gain = 1;
+                static int calls = 0;
+                void cfg_incref(void) {}
+                void cfg_decref(void) {}
+                int cfg_config(int argc, const char** argv) { gain = argc > 1 ? atof(argv[argc-1]) : 100 * argc; calls++; return gain < 0; }
+                int cfg(const double** arg, double** res, long long* iw, double* w, int mem) { res[0][0] = gain * arg[0][0] + 1000 * calls; return 0; }
+                """)
+            # The copy of the library is one that CasADi has not opened, as in another process.
+            for (label, options, gain) in (("arguments", Dict("config_args" => ["6", "7"]), 7), ("none", Dict(), 100))
+                opened, copied = (joinpath(directory, "lib$label$k.so") for k in 1:2)
+                foreach(library -> run(`$compiler -shared -fPIC $source -o $library`), (opened, copied))
+                cfg = casadi.external("cfg", opened, options)
+                @test native(cfg)([zeros(1)], ([1.0],)) == [[1000.0 + gain]]
+                text = replace(sprint(io -> generate_julia(cfg, io; module_name = :Cfg)), opened => copied)
+                code = Module()
+                Base.include_string(code, text)
+                @test Base.invokelatest(code.Cfg.cfg, [1.0]) == [1000.0 + gain]
+            end
+            @test_throws "the configuration of the external function \"cfg\" failed" K.ExternalCall("cfg", joinpath(directory, "libnone1.so"), [1], [1], ["-1"])
+        end
+        @testset "a library with other sizes" begin
+            library = joinpath(directory, "libmodel.so")
+            @test K.ExternalCall("model", library, [2, 1], [2, 1, 0]) isa K.ExternalCall
+            @test_throws "has changed" K.ExternalCall("model", library, [2, 1], [1, 1, 0])
+            @test_throws "has changed" K.ExternalCall("model", library, [3, 1], [2, 1, 0])
+            @test_throws "has changed" K.ExternalCall("model", library, [2], [2, 1, 0])
+            @test_throws "has changed" K.ExternalCall("model", library, [2, 1, 1], [2, 1, 0])
+            # The pattern of an input that the library does not have is null.
+            write_source(directory, "few", """
+                const long long* few_sparsity_in(long long i) { return 0; }
+                int few(const double** arg, double** res, long long* iw, double* w, int mem) { return 0; }
+                """)
+            run(`$compiler -shared -fPIC $(joinpath(directory, "few.c")) -o $(joinpath(directory, "libfew.so"))`)
+            @test_throws "has changed" K.ExternalCall("few", joinpath(directory, "libfew.so"), [1], [1])
+        end
     end
 end
 

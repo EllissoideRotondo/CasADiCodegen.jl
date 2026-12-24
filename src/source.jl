@@ -185,6 +185,12 @@ function value_source(writer::SourceWriter, value)
     :(eval(Expr(:new, $(type_source(writer, T)), $(fields...))))
 end
 
+"The default name of the module, which differs from the name of the out-of-place function."
+function default_module_name(f, name::Symbol)
+    text = uppercasefirst(string(function_name(f)))
+    Symbol(text, string(name) == text * "!" ? "Module" : "")
+end
+
 """
     generate_julia(f, path; module_name, force_SA = false, vector_columns = true,
                    name = Symbol(name_of_f, "!"), methods = nothing,
@@ -226,7 +232,8 @@ output elements.
 
 # Keywords
 - `module_name`: the name of the module, a valid identifier. The default is the name of
-  `f` with its first letter in upper case.
+  `f` with its first letter in upper case, followed by `Module` if that is the name of
+  the out-of-place function.
 - `methods = nothing`: with a tuple of the symbols below, the module holds only these
   functions and those that they call, so it is smaller and precompiles faster. The three
   bodies of code are about equal in size, and `:outofplace` adds a short method.
@@ -250,8 +257,8 @@ generate_julia(f, "static.jl"; methods = (:static,))    # only the method for st
 ```
 """
 function generate_julia(f, io::IO;
-                        module_name::Symbol = Symbol(uppercasefirst(function_name(f))),
-                        force_SA::Bool = false, vector_columns::Bool = true, name::Symbol = default_name(f),
+                        name::Symbol = default_name(f), module_name::Symbol = default_module_name(f, name),
+                        force_SA::Bool = false, vector_columns::Bool = true,
                         chunk_size::Union{Nothing,Integer} = nothing,
                         split_above::Union{Nothing,Integer} = nothing, nanmath::Bool = true,
                         expand::Bool = true, seen::Union{Nothing,Set{Symbol}} = nothing,

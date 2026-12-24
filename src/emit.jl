@@ -347,13 +347,15 @@ end
     check_names(alg, defined, definitions, others = ())
 
 Refuse a name of `defined`, the names that the code defines for the user, which the code
-of `definitions` takes from Base or which `others` holds.
+of `definitions` takes from Base or which `others` holds, and the name of an exported type of
+Base for a function, which would be a new constructor of that type.
 """
 function check_names(alg, defined::NamedTuple, definitions, others = ())
     used = union!(foldl(base_names!, definitions; init = Set{Symbol}()), others)
     for (kind, name) in pairs(defined)
         keyword = kind === :module_name ? "module_name" : "name"
         @requires !(name in used) "$(alg.name): the generated code needs the name `$name` itself; pass another `$keyword`"
+        @requires kind === :module_name || !(Base.isexported(Base, name) && getfield(Base, name) isa Type) "$(alg.name): `$name` is a type of Julia; pass another `$keyword`"
     end
 end
 

@@ -4,6 +4,7 @@
 # small package with `precompile` statements and loads that package.
 
 const CACHE_NAMESPACE = Base.UUID("2e42ddf9-3b2b-405e-8fd5-d52a4b84c49f")     # the UUID of this package
+const CACHED_MODULE = :Generated__     # no CasADi function has a name with two underscores in a row
 const CACHE_LOCK = ReentrantLock()
 
 cache_directory(cache::AbstractString) = String(cache)
@@ -54,13 +55,13 @@ function precompile_statements(alg, name::Symbol, nonzeros::Bool, force_SA::Bool
     if nonzeros
         arguments = tuple_type(fill("Vector{Float64}", length(alg.nnz_in)))
         results = ("Vector{Vector{Float64}}", tuple_type(fill("Vector{Float64}", length(alg.nnz_out))))
-        return String["precompile(Generated.$(core_name(name)), ($result, $arguments))" for result in results]
+        return String["precompile($CACHED_MODULE.$(core_name(name)), ($result, $arguments))" for result in results]
     end
     sparsity_in, sparsity_out = alg.sparsity_in::Vector{casadi.Sparsity}, alg.sparsity_out::Vector{casadi.Sparsity}
     inputs, outputs = [array_type(sp, false) for sp in sparsity_in], [array_type(sp, false; vector_columns) for sp in sparsity_out]
     given = force_SA ? [array_type(sp, true) for sp in sparsity_in] : inputs
-    String["precompile(Generated.$name, ($(tuple_type(outputs)), $(tuple_type(inputs))))",
-     "precompile(Generated.$(outofplace_name(name)), ($(join(given .* ", "))))"]
+    String["precompile($CACHED_MODULE.$name, ($(tuple_type(outputs)), $(tuple_type(inputs))))",
+     "precompile($CACHED_MODULE.$(outofplace_name(name)), ($(join(given .* ", "))))"]
 end
 
 """
@@ -77,7 +78,7 @@ cache_name(generated::String, wrapper::String, dependencies) =
     cached_module(generated, statements, imports, directory) -> Module
 
 Write, compile and load the package that holds the source text `generated` (a module with
-the name `Generated`) and the `precompile` statements. Return the module of the package.
+the name `CACHED_MODULE`) and the `precompile` statements. Return the module of the package.
 
 The name of the package comes from its content, so equal content is written and compiled
 once, and the package is loaded once in a session. The packages of `imports` must be found
@@ -109,7 +110,7 @@ function cached_module(generated::String, statements, imports, directory::String
             deleteat!(LOAD_PATH, findlast(==(package), LOAD_PATH))
         end
     end
-    @ensures Base.invokelatest(isdefined, loaded, :Generated) "the cached package must hold the generated module"
+    @ensures Base.invokelatest(isdefined, loaded, CACHED_MODULE) "the cached package must hold the generated module"
     loaded
 end
 
@@ -122,16 +123,18 @@ hold. Each Julia function in the graph must be a named function of a package, no
 """
 function cached_functions(f, directory::String; nonzeros::Bool, force_SA::Bool, name::Symbol, expand::Bool,
                           vector_columns::Bool, solvers::Union{Nothing,Solvers} = nothing, options...)
+    # The function on nonzeros needs no "!" in its name, but the module that holds it does.
+    nonzeros && !endswith(string(name), "!") && (name = Symbol(name, "!"))
     alg = algorithm(f; expand, solvers)
     seen = Set{Symbol}()
-    generated = sprint(io -> generate_julia(alg, io; module_name = :Generated, force_SA, name, seen, vector_columns, options...))
+    generated = sprint(io -> generate_julia(alg, io; module_name = CACHED_MODULE, force_SA, name, seen, vector_columns, options...))
     @requires !(:Main in seen) "the cache needs each Julia function in the graph to belong to a package, not to Main"
     imports = sort!(collect(setdiff(seen, (:Base, :Core))))
     statements = precompile_statements(alg, name, nonzeros, force_SA; vector_columns)
     # The solvers of integrators compile with the package.
-    occursin("\nconst OBJECTS = ", generated) && pushfirst!(statements, "foreach(Generated.CasADiCodegen.Codegen.warm, Generated.OBJECTS)")
+    occursin("\nconst OBJECTS = ", generated) && pushfirst!(statements, "foreach($CACHED_MODULE.CasADiCodegen.Codegen.warm, $CACHED_MODULE.OBJECTS)")
     loaded = cached_module(generated, statements, imports, directory)
-    code = Base.invokelatest(getfield, loaded, :Generated)
+    code = Base.invokelatest(getfield, loaded, CACHED_MODULE)
     get(symbol) = Base.invokelatest(getfield, code, symbol)
     nonzeros ? get(core_name(name)) : (get(outofplace_name(name)), get(name))
 end
