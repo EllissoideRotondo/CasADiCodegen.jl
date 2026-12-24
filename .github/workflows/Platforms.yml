@@ -1,7 +1,8 @@
 name: Platforms
 
-# The full test suite on macOS and Windows, which CasADiNative.jl supports and the CI job
-# on Linux does not cover.
+# The full test suite on macOS, and on Windows with Julia 1.12, which CasADiNative.jl supports and
+# the CI workflow does not cover. Hosted macOS runners are scarce, so that the macOS jobs run in the
+# Orbitology repository only.
 on:
   push:
     branches: [main]
@@ -15,7 +16,7 @@ concurrency:
 
 jobs:
   test:
-    name: Tests on ${{ matrix.os }}
+    name: Tests on Julia ${{ matrix.version }}, ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
@@ -23,12 +24,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        include: ${{ fromJSON(github.repository_owner == 'Orbitology'
+          && '[{"os":"windows-latest","version":"1.12"},{"os":"macos-latest","version":"1.12"},{"os":"macos-latest","version":"1.13"}]'
+          || '[{"os":"windows-latest","version":"1.12"}]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2
         with:
-          version: '1.12'
+          version: ${{ matrix.version }}
       - uses: julia-actions/cache@v2
         with:
           delete-old-caches: false

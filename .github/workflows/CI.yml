@@ -37,10 +37,6 @@ jobs:
             coverage: false
             check_bounds: 'auto'
           - version: '1.13'
-            os: macos-latest
-            coverage: false
-            check_bounds: 'auto'
-          - version: '1.13'
             os: windows-latest
             coverage: false
             check_bounds: 'auto'

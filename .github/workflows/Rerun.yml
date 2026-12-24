@@ -1,0 +1,34 @@
+name: Rerun
+
+# GitHub cancels a job for which no hosted runner comes within its queue time, which happens with
+# the macOS runners. This workflow starts such jobs again, at most two times for one run.
+on:
+  workflow_run:
+    workflows: [CI, Platforms]
+    types: [completed]
+
+jobs:
+  rerun:
+    name: Rerun the jobs that got no runner
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+    steps:
+      - name: Rerun
+        run: |
+          # A run that a later push replaced stays cancelled: its rerun would cancel the run of that push.
+          head=$(gh api "repos/$GH_REPO/commits/$BRANCH" --jq .sha || true)
+          if [ "$head" != "$SHA" ]; then echo "The run is not that of the last commit of $BRANCH."; exit 0; fi
+          failed=$(gh run view "$RUN" --json jobs --jq '[.jobs[] | select(.conclusion == "failure")] | length')
+          unstarted=$(gh run view "$RUN" --json jobs --jq '[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0)] | length')
+          echo "failed jobs: $failed, cancelled jobs with no step: $unstarted"
+          if [ "$failed" = 0 ] && [ "$unstarted" != 0 ]; then gh run rerun "$RUN" --failed; fi
