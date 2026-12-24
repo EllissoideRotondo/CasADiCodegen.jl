@@ -43,7 +43,10 @@ uses a QR factorization, so the results agree with CasADi to rounding. A
 Jacobian with at most a quarter of its elements stored, and at least
 `SPARSE_NEWTON_SIZE` rows, gets a sparse LU factorization (see `SparseLU`). A call
 allocates no memory after the first one of a task. Number types other than
-`Float64`, such as dual numbers, go through the same iteration.
+`Float64`, such as dual numbers, go through the same iteration. The tests of convergence see
+only the values of dual numbers, so one more step for each order of derivatives follows; it
+gives the partials of the root, also when the first guess is the root. A step that is not
+finite, from a singular Jacobian, ends the iteration as a failure.
 """
 mutable struct NewtonCall{S,G}
     const name::String
@@ -143,26 +146,41 @@ function newton_step!(m::NewtonWork{T,R,Nothing}, s::NewtonCall) where {T,R}
 end
 newton_step!(m::NewtonWork{T,R,<:SparseLU}, s::NewtonCall) where {T,R} = (factor!(m.factors, m.res_step[1]); solve!(m.factors, m.f))
 
+"The number of nested levels of dual numbers in the number type `T`: 0 for a plain number."
+derivative_order(::Type{<:Union{AbstractFloat,Integer}}) = 0
+derivative_order(::Type{T}) where {T<:Real} = 1 + maximum(derivative_order(P) for P in T.parameters if P isa Type && P <: Real; init = 0)
+
 function (s::NewtonCall)(arguments::Vararg{Any,N}) where {N}
     T = promote_type(Float64, map(eltype, arguments)...)
     m = newton_work(s, T)::NewtonWork{T}
     foreach(copyto!, m.inputs, arguments)
     at(x) = ntuple(i -> i == s.iin ? x : m.inputs[i], Val(N))
     copyto!(m.x, m.inputs[s.iin])
-    iteration, success = 0, true
+    iteration, success, converged, corrections = 0, true, false, derivative_order(T)
     while true
         # Loop invariant: `m.x` is the iterate after `iteration` evaluations of the Jacobian.
-        if iteration >= s.max_iter
+        if iteration >= s.max_iter && !converged
             success = false
             break
         end
         iteration += 1
         s.step(m.res_step, at(m.x))
         abstol = largest(m.f)
-        s.abstol != Inf && abstol <= s.abstol && break
+        converged = converged || (s.abstol != Inf && abstol <= s.abstol)
+        converged && corrections == 0 && break
         newton_step!(m, s)
+        if !converged && !all(isfinite, m.f)
+            success = false
+            break
+        end
         abstol_step = largest(m.f)
-        s.abstol_step != Inf && abstol_step <= s.abstol_step && break
+        converged = converged || (s.abstol_step != Inf && abstol_step <= s.abstol_step)
+        if converged
+            corrections == 0 && break
+            corrections -= 1
+            m.x .-= m.f
+            continue
+        end
         if s.line_search
             alpha = 1.0
             while true
@@ -184,7 +202,7 @@ function (s::NewtonCall)(arguments::Vararg{Any,N}) where {N}
             m.x .-= m.f
         end
     end
-    success || !s.error_on_fail || error("the Newton rootfinder \"$(s.name)\" failed: the limit of $(s.max_iter) iterations, or no step that makes the residual smaller")
+    success || !s.error_on_fail || error("the Newton rootfinder \"$(s.name)\" failed: the limit of $(s.max_iter) iterations, a singular Jacobian, or no step that makes the residual smaller")
     m.returned
 end
 

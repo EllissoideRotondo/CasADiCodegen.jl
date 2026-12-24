@@ -352,6 +352,8 @@ function rootfinder_model(R::casadi.Function)
     name = casadi.name(R)
     @requires casadi.class_name(R) in ROOTFINDER_CLASSES "function \"$name\" is not a rootfinder of CasADi"
     bytes = serial_bytes(R)
+    # The Newton method of CasADi does not use the option.
+    @requires casadi.class_name(R) != "KinsolInterface" || all(iszero, serial_value(bytes, "Rootfinder::u_c")) "rootfinder \"$name\": a SciML solver does not keep the option constraints"
     (; name, oracle = casadi.oracle(R), iin = serial_value(bytes, "Rootfinder::iin"), iout = serial_value(bytes, "Rootfinder::iout"),
        n = serial_value(bytes, "Rootfinder::n"))
 end
@@ -390,8 +392,9 @@ constraints `ng`.
 function optimization_model(S::casadi.Function)
     name = casadi.name(S)
     casadi.is_a(S, "Conic") && return conic_model(S)
-    @requires all(in(casadi.get_function(S)), ("nlp_f", "nlp_g")) "function \"$name\" is not a solver of CasADi for optimization problems"
-    objective, constraints = casadi.get_function(S, "nlp_f"), casadi.get_function(S, "nlp_g")
+    @requires casadi.is_a(S, "Nlpsol") "function \"$name\" is not a solver of CasADi for optimization problems"
+    part_of_problem(result) = casadi.factory(casadi.oracle(S), "nlp_" * result, ["x", "p"], [result])
+    objective, constraints = part_of_problem("f"), part_of_problem("g")
     (; name, objective, constraints, nx = casadi.nnz_in(objective, 0), np = casadi.nnz_in(objective, 1), ng = casadi.nnz_out(constraints, 0))
 end
 
@@ -703,10 +706,10 @@ function solver_optimization(callee::casadi.Function)
     x, lam_x, lam_g = found(map(column_of, inputs[1:6])...)
     at = MX[x, inputs[2]]
     cost, cons = (as_list(casadi.call(f, at, false, false))[1] for f in (model.objective, model.constraints))
-    # The multipliers of the parameters are the gradient of the Lagrange function by them.
+    # The multipliers of the parameters are minus the gradient of the Lagrange function by them.
     w, q, mu = MX.sym("x", nx), MX.sym("p", np), MX.sym("mu", ng)
     lagrange = column_of(model.objective(w, q)) + (ng == 0 ? 0 : casadi.dot(mu, column_of(model.constraints(w, q))))
-    by_parameters = Front.Function(derived_name(model.name, "_lam_p"), [w, q, mu], [casadi.densify(casadi.gradient(lagrange, q))])
+    by_parameters = Front.Function(derived_name(model.name, "_lam_p"), [w, q, mu], [casadi.densify(-casadi.gradient(lagrange, q))])
     results = MX[x, cost, cons, lam_x, lam_g, by_parameters(x, inputs[2], lam_g)]
     replaced = same_interface(callee, inputs, MX[casadi.project(casadi.reshape(column_of(results[o+1]), casadi.size1_out(callee, o), casadi.size2_out(callee, o)), casadi.sparsity_out(callee, o)) for o in 0:5])
     @ensures all(sparsity_tuple(casadi.sparsity_out(replaced, o)) == sparsity_tuple(casadi.sparsity_out(callee, o)) for o in 0:casadi.n_out(callee)-1) "the replacement of $label must have its results"

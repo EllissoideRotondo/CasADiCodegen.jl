@@ -413,3 +413,70 @@ end
     @test casadi.nonzeros(states[1]) ≈ [2, 4, 7] rtol = 1e-14
     @test casadi.nonzeros(states[2]) ≈ [1, 4, 2, 5, 4, 6] rtol = 1e-14
 end
+
+@testset "smooth_max and smooth_min with a large or an infinite operand" begin
+    for kind in (:tanh, :algebraic)
+        @test CasADiCodegen.smooth_min(1.234, 1e20, 1e-3; kind) == 1.234
+        @test CasADiCodegen.smooth_max(-1e20, 1.234, 1e-3; kind) == 1.234
+    end
+    @test CasADiCodegen.smooth_min(1.0, Inf, 0.1) == 1.0
+    @test ForwardDiff.derivative(x -> CasADiCodegen.smooth_max(x, -Inf, 0.1), 2.0) == 1.0
+    @testset "$T" for T in (SX, MX)
+        x, bound, w = T.sym("x"), T.sym("bound"), T.sym("w")
+        r = CasADiCodegen.smoothed(min(x, bound), w)
+        f = CasadiFunction("f", [x, bound, w], [r, casadi.gradient(r, x)])
+        @test dense_values.(f(1.234, Inf, 1e-3)) == ([1.234], [1.0])
+    end
+end
+
+@testset "smoothed conditions, $T" for T in (SX, MX)
+    x, y, w = T.sym("x"), T.sym("y"), T.sym("w")
+    at(e, values...) = dense_values(CasadiFunction("f", [x, y, w], [e])(values...))
+    # The condition on x is exactly 1, so the branch that is NaN stays out for each y.
+    either = CasADiCodegen.smoothed(casadi.if_else(casadi.logic_or(x > 0, y > 0), T(1.0), sqrt(-x)), w)
+    @test all(only(at(either, 5.0, v, 0.1)) == 1 for v in -0.5:0.025:0.5)
+    # Only the chosen operand of copysign becomes smooth.
+    by_magnitude = CasADiCodegen.smoothed(casadi.copysign(x, y), w; inputs = x)
+    @test only(at(by_magnitude, 2.0, -0.01, 0.1)) ≈ -2
+    by_sign = CasADiCodegen.smoothed(casadi.copysign(y, x), w; inputs = x)
+    @test only(at(by_sign, 2.0, -0.01, 0.1)) ≈ 0.01
+    # Copies of a condition, and a condition beside a constant or a test of a kept input.
+    ones_zeros(n) = (T(ones(n)), T(zeros(n)))
+    copies = CasADiCodegen.smoothed(casadi.if_else(casadi.repmat(x > 0, 1, 3), T(ones(1, 3)), T(zeros(1, 3))), w)
+    @test at(copies, 0.0, 0.0, 0.1) == fill(0.5, 3)
+    beside = CasADiCodegen.smoothed(casadi.if_else(vcat(x > 0, T(1.0), y > 0), ones_zeros(3)...), w; inputs = x)
+    @test at(beside, 0.0, 1.0, 0.1) == [0.5, 1, 1]
+end
+
+@testset "smoothed keeps the default values and the differentiability of the inputs, $T" for T in (SX, MX)
+    x, p = T.sym("x"), T.sym("p")
+    f = CasadiFunction("f", [x, p], [abs(x) * p], ["x", "p"], ["r"], Dict("default_in" => [0.0, 2.0], "is_diff_in" => [true, false]))
+    g = CasADiCodegen.smoothed(f)
+    @test dense_values(g(Dict("x" => casadi.DM(3.0), "width" => casadi.DM(1e-3)))["r"]) == [6]
+    @test [casadi.is_diff_in(g, i) for i in 0:2] == [true, false, true]
+end
+
+@testset "nonsmooth_operations: calls of SX functions, indices and derivatives" begin
+    counts(r, v; kwargs...) = CasADiCodegen.nonsmooth_operations(CasadiFunction("f", [v], [r]); kwargs...)
+    kinds(r, v) = [(s.op, s.kind) for s in CasADiCodegen.Codegen.nonsmooth_findings(CasadiFunction("f", [v], [r]))]
+    s, x, X = SX.sym("s"), MX.sym("x"), MX.sym("X", 2)
+    inner = CasadiFunction("inner", [s], [abs(s) * s + sign(s)], Dict("never_inline" => true))
+    outer = CasadiFunction("outer", [s], [inner(s) + 1.0], Dict("never_inline" => true))
+    @test counts(inner(s) + 1.0, s) == counts(outer(x), x) == [:OP_FABS => 1, :OP_SIGN => 1]
+    # An element index is a jump, which counts once when a floor gives it.
+    table = MX(casadi.DM([1.0, 2.0, 4.0]))
+    @test kinds(casadi.get_nz(table, false, x), x) == [(:OP_GETNONZEROS_PARAM, :jump)]
+    @test kinds(casadi.get_nz(table, false, floor(x) + 1), x) == [(:OP_FLOOR, :jump)]
+    # The expansion turns the index of a switch into equality tests.
+    branches = [CasadiFunction("b$k", [s], [SX(k)]) for k in 1:3]
+    switch = casadi.conditional(casadi.Function, "switch", branches[1:2], branches[3])
+    @test counts(switch(x, x), x) == counts(switch(x, x), x; expand = false) == [:Switch => 1]
+    @test counts(switch(floor(x), x), x) == [:OP_FLOOR => 1]
+    # The derivative of a kink is a jump.
+    lut = casadi.interpolant("lut", "linear", [[0.0, 1.0, 2.0]], [0.0, 1.0, 4.0])
+    @test kinds(casadi.jacobian(lut(x), x), x) == [(:LinearInterpolant, :jump)]
+    @test any(==(:jump) ∘ last, kinds(casadi.jacobian(casadi.mmax(vcat(x, 1)), x), x))
+    # A condition that is an element of a vector counts once.
+    chosen = casadi.if_else((X > 0)[1], X[1], 2 * X[1], true)
+    @test counts(chosen, X; expand = false) == [:OP_LT => 1]
+end

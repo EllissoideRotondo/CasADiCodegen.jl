@@ -75,7 +75,8 @@ package is refused at build time with a message that names the function and the 
 ## Where results differ from CasADi
 
 - The `newton` rootfinder ignores the option `constraints`, which the Newton method of
-  CasADi does not use either. It solves each linear system by Gaussian elimination
+  CasADi does not use either. A singular Jacobian is an error, where CasADi can return the
+  guess or numbers that are not finite. It solves each linear system by Gaussian elimination
   with row exchanges, or by sparse LU for a Jacobian of 16 rows or more with at most a
   quarter of its elements stored, where CasADi uses QR; the roots agree to rounding
   error.

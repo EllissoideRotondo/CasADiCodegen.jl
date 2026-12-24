@@ -57,6 +57,11 @@ structurally singular (no number of differentiations determines the states; the 
 names the equations `ode[i]` and `alg[i]` involved, from 1), and when terms of a
 derivative cancel so that the reduced equations do not determine `z`.
 
+The index is structural: it comes from the dependencies of the equations and not from their
+values. When terms cancel in the Jacobian of `alg` by `z`, as in `z[1] + z[2] - x[1]` and
+`z[1] + z[2] - x[2]`, that Jacobian is singular although the result has the index 1, and a
+solver of the model fails.
+
 The algorithm selects no dummy derivatives: the reduced model keeps every state and
 enforces only the highest derivative of each equation, so the invariants drift unless
 they are stabilized. See [Model a circuit and a pendulum as DAEs](@ref).

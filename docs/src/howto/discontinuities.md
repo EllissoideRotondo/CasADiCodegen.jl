@@ -27,12 +27,16 @@ which spoils those of order 2 and higher.
     | `fmod`, `remainder`                       | `:OP_FMOD`, `:OP_REMAINDER`                  | jump                      |
     | `copysign(a, b)`                          | `:OP_COPYSIGN`                               | jump in `b`, kink in `a`  |
     | the index of `conditional`                | `:Switch`                                    | jump                      |
+    | the index of an element, CasADi's `low`   | `:OP_GETNONZEROS_PARAM`, `:OP_LOW`           | jump                      |
+    | `==`, `!=` on a maximum or a minimum      | `:OP_EQ`, `:OP_NE`                           | jump                      |
+    | the derivative of a `linear` interpolant  | `:LinearInterpolant`                         | jump                      |
     | `abs`                                     | `:OP_FABS`                                   | kink                      |
     | `fmin`, `fmax`, also as `min`, `max`      | `:OP_FMIN`, `:OP_FMAX`                       | kink                      |
     | MX `norm_1`, `norm_inf`, `mmin`, `mmax`   | `:OP_NORM1`, `:OP_NORMINF`, `:OP_MMIN`, `:OP_MMAX` | kink                |
-    | a `linear` interpolant, CasADi's `low`    | `:LinearInterpolant`, `:OP_LOW`              | kink                      |
+    | a `linear` interpolant                    | `:LinearInterpolant`                         | kink                      |
 
-    The tests `==` and `!=` do not count, and the codes of matrix operations appear only
+    Other tests `==` and `!=` do not count, and an index that is a comparison or a `floor`
+    counts once, at that operation. The codes of matrix operations appear only
     when CasADi cannot expand an MX function to scalar code.
 
 The keyword `nonsmooth` selects a warning, an error or no scan. A CasADi integrator

@@ -3466,9 +3466,11 @@ The multiplier of a bound that is not active is exactly zero, because CasADi rea
 active bounds from the signs of the multipliers when it differentiates the solution. The
 others are the solution of the equation above by least squares, among the values with the
 right signs (see `signed_least_squares`). A multiplier whose term in that equation is zero to
-rounding is zero.
+rounding is zero, but the multiplier of two equal bounds is then `floatmin()`, so that CasADi
+keeps the equality in the derivatives.
 When the gradients of the active bounds depend on each other, the multipliers are not
-unique, and the result is one solution, with zeros for the bounds that it does not need.
+unique, and the result is one solution, with zeros for the bounds that it does not need, equal bounds
+included.
 """
 function multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg, tolerance = ACTIVE_TOLERANCES[1])
     nx, ng = length(x), length(g)
@@ -3478,8 +3480,30 @@ function multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg, tolerance = ACTIVE_T
     columns = [Matrix(1.0LinearAlgebra.I, nx, nx) J'][:, active]
     lam = zeros(nx + ng)
     lam[active] = signed_least_squares(columns, -gradient, Int[sides[k] for k in active], least)
+    basis = Vector{Float64}[]
+    independent!(k) = extend_basis!(basis, k <= nx ? Float64.(1:nx .== k) : J[k-nx, :])
+    foreach(independent!, (k for k in active if !iszero(lam[k])))
+    for k in active
+        sides[k] == 0 && iszero(lam[k]) && independent!(k) && (lam[k] = floatmin())
+    end
     @ensures all(k -> iszero(lam[k]) || sides[k] == 0 || sign(lam[k]) == sides[k], active) "a multiplier must have the sign of its bound"
     lam[1:nx], lam[nx+1:end]
+end
+
+"""
+    extend_basis!(basis, v) -> Bool
+
+Add to the orthonormal vectors `basis` the direction of `v` that is orthogonal to them, and
+return `true`, or return `false` when `v` depends on them to a relative `1e-8`.
+"""
+function extend_basis!(basis::Vector{Vector{Float64}}, v::Vector{Float64})
+    size = LinearAlgebra.norm(v)
+    # The second pass removes the rounding of the first one.
+    rest = foldl((r, q) -> r - LinearAlgebra.dot(q, r) * q, [basis; basis]; init = v)
+    left = LinearAlgebra.norm(rest)
+    left > 1e-8 * size || return false
+    push!(basis, rest / left)
+    true
 end
 
 """
@@ -3584,6 +3608,10 @@ function (s::OptimizationSolver)(x0, p, lbx, ubx, lbg, ubg)
     nx, np, ng = s.sizes
     for a in (x0, p, lbx, ubx, lbg, ubg)
         @requires eltype(a) <: Union{AbstractFloat,Integer} "solver \"$(s.name)\" takes floating-point numbers only; got $(eltype(a))"
+    end
+    # The rule of CasADi, which a NaN bound breaks too.
+    for (what, lower, upper) in (("unknowns", lbx, ubx), ("constraints", lbg, ubg))
+        @requires all(l <= u && l < Inf && u > -Inf for (l, u) in zip(lower, upper)) "solver \"$(s.name)\": the bounds of the $what must have lower <= upper, no lower bound Inf and no upper bound -Inf"
     end
     f = problem_function(s)
     parameters = Vector{Float64}(p)

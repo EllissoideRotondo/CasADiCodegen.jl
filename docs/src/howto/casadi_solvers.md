@@ -46,7 +46,7 @@ set.
 |---|---|---|
 | `ode` | Integrator `cvodes` | An ODE algorithm, such as `Vern9()` |
 | `dae` | Integrator `idas` with algebraic states | An algorithm that accepts a mass matrix, such as `Rodas5P()` |
-| `nonlinear` | Rootfinders `kinsol` and `fast_newton` | A nonlinear algorithm, as for `rootfinder` |
+| `nonlinear` | Rootfinders `kinsol` (without its option `constraints`, which is refused) and `fast_newton` | A nonlinear algorithm, as for `rootfinder` |
 | `optimization` | Solvers of `nlpsol` and of `conic` | An algorithm of Optimization.jl, such as `Ipopt.Optimizer()` with OptimizationMOI.jl |
 | `overrides` | One solver object each | A tuple of `Solver(object, alg; options...)`, which has priority over the other fields |
 

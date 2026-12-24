@@ -36,8 +36,8 @@ solved(solver; arguments...) = solver(Dict{String,Any}(String(key) => value for 
     @test constraint ≈ [2.0] rtol = 1e-9
     @test lam_x == [0.0, 0.0]
     @test lam_g ≈ [s] rtol = 1e-8
-    # The multiplier of the parameters is the slope of the best objective by them.
-    @test lam_p ≈ [s, s] rtol = 1e-8
+    # The multiplier of the parameters is minus the slope of the best objective by them.
+    @test lam_p ≈ [-s, -s] rtol = 1e-8
     @test cost_by_q ≈ [s, s] rtol = 1e-7
     @test reshape(by_q, 2, 2) ≈ [0.5 -0.5; -0.5 0.5] rtol = 1e-7
     @test by_c ≈ [0.5, 0.5] rtol = 1e-7
@@ -283,4 +283,48 @@ end
         problem = SciMLBase.OptimizationProblem(solver, [0.0, 0.0], [2.0, 4.0, -1.4, 0.4, 1.0, 1.0]; lbg = [2.0], ubg = [2.0], ubx = [0.5, Inf])
         @test SciMLBase.solve(problem, ipopt()).u ≈ [0.5, 1.5] rtol = 1e-7
     end
+end
+
+@testset "lam_p and its derivative" begin
+    # At the solution v = -p / 2, the multiplier of p is -(v + 3p^2).
+    v, p, q = MX.sym("v"), MX.sym("p"), MX.sym("q")
+    solver = casadi.nlpsol("cubic", "ipopt", Dict("x" => v, "p" => p, "f" => v^2 + v * p + p^3))
+    lam_p = solved(solver; x0 = MX(casadi.DM([0.0])), p = q)["lam_p"]
+    f = CasADiCodegen.Function("f", [q], [lam_p, casadi.jacobian(lam_p, q)])
+    value, slope = evaluated(native(f; solvers = SOLVERS), f, [[2.0]])
+    @test value ≈ [-11.0] rtol = 1e-7
+    @test slope ≈ [-11.5] rtol = 1e-7
+end
+
+@testset "equality constraints with the multiplier 0" begin
+    v, c = MX.sym("v", 2), MX.sym("c")
+    zero2 = MX(casadi.DM([0.0, 0.0]))
+    sensitivity(x) = (f = CasADiCodegen.Function("f", [c], [casadi.jacobian(x, c)]); evaluated(native(f; solvers = SOLVERS), f, [[2.0]])[1])
+    cost = casadi.sumsqr(v - casadi.DM([1.0, 1.0]))
+    # At c = 2 the solution without the constraint satisfies it.
+    line = casadi.nlpsol("line", "ipopt", Dict("x" => v, "f" => cost, "g" => v[1] + v[2]))
+    @test sensitivity(solved(line; x0 = zero2, lbg = c, ubg = c)["x"]) ≈ [0.5, 0.5] rtol = 1e-7
+    @testset "a fixed unknown" begin
+        fixed = casadi.nlpsol("fixed", "ipopt", Dict("x" => v, "f" => (v[1] - 2)^2 + (v[2] - v[1])^2))
+        x = solved(fixed; x0 = zero2, lbx = vcat(c, MX(-Inf)), ubx = vcat(c, MX(Inf)))["x"]
+        @test sensitivity(x) ≈ [1.0, 1.0] rtol = 1e-7
+    end
+    @testset "a constraint given twice" begin
+        twice = casadi.nlpsol("twice", "ipopt", Dict("x" => v, "f" => cost, "g" => vcat(v[1] + v[2], 2 * (v[1] + v[2]))))
+        x = solved(twice; x0 = zero2, lbg = vcat(c, 2c), ubg = vcat(c, 2c))["x"]
+        @test sensitivity(x) ≈ [0.5, 0.5] rtol = 1e-7
+    end
+    @testset "a bound that is NaN" begin
+        f = CasADiCodegen.Function("f", [c], [solved(line; x0 = zero2, ubg = c)["x"]])
+        @test_throws "the bounds of the constraints must have lower <= upper" evaluated(native(f; solvers = SOLVERS), f, [[NaN]])
+    end
+end
+
+@testset "a solver of the plugin sqpmethod" begin
+    v = MX.sym("v", 2)
+    quiet = Dict("print_header" => false, "print_iteration" => false, "print_status" => false, "print_time" => false, "qpsol" => "qrqp",
+                 "qpsol_options" => Dict("print_iter" => false, "print_header" => false, "print_info" => false))
+    solver = casadi.nlpsol("sequence", "sqpmethod", Dict("x" => v, "f" => casadi.sumsqr(v), "g" => v[1] + v[2]), quiet)
+    problem = SciMLBase.OptimizationProblem(solver, [0.0, 0.0]; lbg = [1.0], ubg = [1.0])
+    @test SciMLBase.solve(problem, ipopt()).u ≈ [0.5, 0.5] rtol = 1e-8
 end

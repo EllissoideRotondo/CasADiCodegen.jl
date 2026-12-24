@@ -28,8 +28,20 @@ sign_value(s::Real, width::Real, kind::Symbol) = kind === :tanh ? tanh(s / width
 sign_value(s::Symbolic, width::Symbolic, kind::Symbol) = kind === :tanh ? casadi.tanh(casadi.rdivide(s, width)) : casadi.rdivide(s, casadi.hypot(s, width))
 
 abs_value(s, width, kind) = product(s, sign_value(s, width, kind))
-max_value(a, b, width, kind) = (a + b + abs_value(a - b, width, kind)) / 2
-min_value(a, b, width, kind) = (a + b - abs_value(a - b, width, kind)) / 2
+
+"The product `c * v` of a weight `c` and a value `v`, which is 0 where `c` is 0, also for a `v` that is not finite."
+weighted(c::Real, v::Real) = iszero(c) ? zero(c * v) : c * v
+weighted(c::T, v::T) where {T<:Symbolic} = casadi.binary(T, casadi.OP_IF_ELSE_ZERO, c, product(c, v))
+
+# Weights in place of (a + b ± |a - b|) / 2, whose sum loses the digits of the smaller operand.
+function max_value(a, b, width, kind)
+    sign = sign_value(a - b, width, kind)
+    weighted((1 + sign) / 2, a) + weighted((1 - sign) / 2, b)
+end
+function min_value(a, b, width, kind)
+    sign = sign_value(a - b, width, kind)
+    weighted((1 - sign) / 2, a) + weighted((1 + sign) / 2, b)
+end
 
 """
     smooth_step(s, width; kind = :tanh)
@@ -53,14 +65,18 @@ symbolic arguments becomes a constant of their type.
 | `smooth_sign(s, ε)` | `tanh(s/ε)`                   | `s / hypot(s, ε)`    |
 | `smooth_step(s, ε)` | `(1 + smooth_sign(s, ε)) / 2` | same                 |
 | `smooth_abs(s, ε)`  | `s * smooth_sign(s, ε)`       | same                 |
-| `smooth_max(a, b, ε)` | `(a + b + smooth_abs(a - b, ε)) / 2` | same       |
-| `smooth_min(a, b, ε)` | `(a + b - smooth_abs(a - b, ε)) / 2` | same       |
+| `smooth_max(a, b, ε)` | `c a + (1 - c) b` with `c = smooth_step(a - b, ε)` | same |
+| `smooth_min(a, b, ε)` | `(1 - c) a + c b` with the same `c` | same        |
 
 So `smooth_step(0, ε) == 1/2`, `smooth_abs(0, ε) == 0` and `smooth_max(a, a, ε) == a`.
 The error of `smooth_abs` against `abs` is at most `0.28ε` with `:tanh` and `0.31ε` with
 `:algebraic`. The tails of `tanh` decay exponentially and those of the algebraic kind as
 `ε²/s²`, so for a flow that crosses the surface the `:tanh` kind converges faster as `ε`
 falls.
+
+An operand of `smooth_max` or `smooth_min` with the weight 0 does not enter the result, so
+with `:tanh` a missing bound can be `Inf` or `1e20`. The `:algebraic` kind needs finite
+arguments.
 
 Throws an `ArgumentError` if `width` is not positive, if `kind` is neither `:tanh` nor
 `:algebraic`, or if the arguments mix SX and MX.
@@ -112,7 +128,7 @@ end
     smooth_max(a, b, width; kind = :tanh)
 
 Smooth form of `max(a, b)` over a layer of width `width` in `a - b`:
-`(a + b + smooth_abs(a - b, width; kind)) / 2`. See [`smooth_step`](@ref).
+`c a + (1 - c) b` with `c = smooth_step(a - b, width; kind)`. See [`smooth_step`](@ref).
 """
 function smooth_max(a, b, width; kind::Symbol = :tanh)
     check_smooth(width, kind)
@@ -123,7 +139,7 @@ end
     smooth_min(a, b, width; kind = :tanh)
 
 Smooth form of `min(a, b)` over a layer of width `width` in `a - b`:
-`(a + b - smooth_abs(a - b, width; kind)) / 2`. See [`smooth_step`](@ref).
+`(1 - c) a + c b` with `c = smooth_step(a - b, width; kind)`. See [`smooth_step`](@ref).
 """
 function smooth_min(a, b, width; kind::Symbol = :tanh)
     check_smooth(width, kind)
@@ -133,15 +149,16 @@ end
 # The graph transform `smoothed`: each operation that switches on the chosen inputs becomes
 # its smooth form. A value of the graph carries three flags: it depends on the chosen inputs
 # (SELECTED), it depends on the result of a rewritten operation (SOFT), or it is a soft
-# condition in (0, 1), written by a rewritten comparison or by a logical operation on such
-# conditions (TRUTH). A TRUTH value is SOFT, and a SOFT value is SELECTED.
+# condition in [0, 1], written by a rewritten comparison or by a logical operation on such
+# conditions (TRUTH). A TRUTH value is SOFT, and a SOFT value is SELECTED. The flag HARD marks
+# a value that is 0 or 1: such a constant, or the result of a kept test.
 
-const SELECTED, SOFT, TRUTH = 0x01, 0x02, 0x04
+const SELECTED, SOFT, TRUTH, HARD = 0x01, 0x02, 0x04, 0x08
 
 "Operations that copy or rearrange values, so that a matrix of conditions stays one."
 const TRUTH_PRESERVING = (:OP_ASSIGN, :OP_GETNONZEROS, :OP_RESHAPE, :OP_TRANSPOSE, :OP_HORZCAT, :OP_VERTCAT, :OP_DIAGCAT,
                           :OP_HORZSPLIT, :OP_VERTSPLIT, :OP_DIAGSPLIT, :OP_SUBREF, :OP_SPARSITY_CAST,
-                          :OP_PROJECT, :OP_DENSIFY, :OP_SPARSIFY)
+                          :OP_PROJECT, :OP_DENSIFY, :OP_SPARSIFY, :OP_HORZREPMAT)
 
 "Operations that `smoothed` keeps, and that would move their switch on a soft operand."
 const KEPT_SWITCHES = (:OP_EQ, :OP_NE, :OP_FLOOR, :OP_CEIL, :OP_FMOD, :OP_REMAINDER, :OP_LOW, :OP_FIND,
@@ -163,6 +180,10 @@ Smoothing(kind::Symbol) = Smoothing(kind, Set{Symbol}(), Dict{Any,Any}(), 0)
 selected(flag::UInt8) = flag & SELECTED != 0
 soft(flag::UInt8) = flag & SOFT != 0
 truth(flag::UInt8) = flag & TRUTH != 0
+condition(flag::UInt8) = flag & (TRUTH | HARD) != 0
+
+"The flag of a constant with the nonzeros `values`."
+constant_flag(values) = all(v -> v == 0 || v == 1, values) ? HARD : 0x00
 
 "The elements of the MX `a` as scalars, structural zeros included, in column order."
 elements(a::MX) = (v = casadi.vec(casadi.densify(a)); MX[v[k] for k in 1:casadi.numel(v)])
@@ -187,7 +208,11 @@ function smooth_operation(op::Symbol, operands::Vector, flags::Vector{UInt8}, wi
     elseif on && op === :OP_FMIN
         min_value(a, operands[2], width, kind), SELECTED | SOFT
     elseif on && op === :OP_COPYSIGN
-        product(abs_value(a, width, kind), sign_value(operands[2], width, kind)), SELECTED | SOFT
+        # Each operand has a switch of its own.
+        magnitude = selected(flags[1]) ? abs_value(a, width, kind) : abs(a)
+        sign = selected(flags[2]) ? sign_value(operands[2], width, kind) : casadi.copysign(T(1.0), operands[2])
+        selected(flags[2]) || !selected(flags[1]) || push!(s.kept, op)
+        product(magnitude, sign), SELECTED | SOFT
     elseif on && op === :OP_NORM1
         casadi.sum1(casadi.vec(abs_value(a, width, kind))), SELECTED | SOFT
     elseif on && op in (:OP_NORMINF, :OP_MMAX, :OP_MMIN) && casadi.numel(a) > 0
@@ -196,11 +221,12 @@ function smooth_operation(op::Symbol, operands::Vector, flags::Vector{UInt8}, wi
     elseif op in (:OP_NOT, :OP_AND, :OP_OR) && any(truth, flags)
         @requires !any(f -> soft(f) && !truth(f), flags) "smoothed: $op of a condition and of a smoothed value that is not a condition; the value is never exactly 0, so the switch would move"
         # A plain operand is 0 or not 0, as a logical operation reads it.
+        # `c | d` is written as `!(!c & !d)`, which is exactly 1 where a condition is.
         c = [truth(f) ? v : casadi.binary(T, casadi.OP_NE, v, T(0.0)) for (v, f) in zip(operands, flags)]
-        (op === :OP_NOT ? 1 - c[1] : op === :OP_AND ? product(c[1], c[2]) : c[1] + c[2] - product(c[1], c[2])), SELECTED | SOFT | TRUTH
+        (op === :OP_NOT ? 1 - c[1] : op === :OP_AND ? product(c[1], c[2]) : 1 - product(1 - c[1], 1 - c[2])), SELECTED | SOFT | TRUTH
     elseif op === :OP_IF_ELSE_ZERO && truth(flags[1])
         # Where the soft condition is exactly 0, the branch stays out, even when it is NaN.
-        casadi.binary(T, casadi.OP_IF_ELSE_ZERO, a, product(a, operands[2])), (flags[2] & SELECTED) | SELECTED | SOFT
+        weighted(a, operands[2]), (flags[2] & SELECTED) | SELECTED | SOFT
     else
         return nothing
     end
@@ -222,11 +248,13 @@ function kept_operation!(op::Symbol, flags::Vector{UInt8}, s::Smoothing)
     if op in KEPT_SWITCHES
         interest = op === :OP_IF_ELSE_ZERO ? flags[1:1] : flags
         @requires !any(soft, interest) "smoothed: $op of a smoothed value$(all(truth, interest) ? "" : " that is not a condition"); the value is never exactly 0 or an integer, so the switch would move. Write the test on the switching function itself."
-        haskey(NONSMOOTH, op) && any(selected, interest) && push!(s.kept, op)
+        any(selected, interest) && push!(s.kept, op)
     end
-    @requires !any(soft, view(flags, index_operands(op, length(flags)))) "smoothed: an element index of $op is a smoothed value, which is not an integer, so another element would be used. Choose between the elements with `if_else`."
+    index_flags = view(flags, index_operands(op, length(flags)))
+    any(selected, index_flags) && push!(s.kept, op)
+    @requires !any(soft, index_flags) "smoothed: an element index of $op is a smoothed value, which is not an integer, so another element would be used. Choose between the elements with `if_else`."
     flag = reduce(|, flags) & (SELECTED | SOFT)
-    op in TRUTH_PRESERVING && all(truth, flags) ? flag | TRUTH : flag
+    op in TRUTHS ? flag | HARD : op in TRUTH_PRESERVING ? joined_flag(flags) : flag
 end
 
 """
@@ -266,7 +294,8 @@ function smooth_scalar(g::casadi.Function, nonzeros::Vector{Vector{SX}}, flags_i
             out[o[1]+1][o[2]+1] = work[i[1]+1]
             push!(out_flags[o[1]+1], flags[i[1]+1])
         elseif op === :OP_CONST
-            work[o[1]+1], flags[o[1]+1] = SX(casadi.instruction_constant(g, k)), 0x00
+            constant = casadi.instruction_constant(g, k)
+            work[o[1]+1], flags[o[1]+1] = SX(constant), constant_flag(constant)
         else
             @requires haskey(OPERATIONS, op) "smoothed: function \"$(casadi.name(g))\" has the operation $op, which the transform does not read"
             slots = OPERATIONS[op].arity == 2 ? [i[1] + 1, i[2] + 1] : [i[1] + 1]
@@ -281,8 +310,9 @@ function smooth_scalar(g::casadi.Function, nonzeros::Vector{Vector{SX}}, flags_i
     results, UInt8[joined_flag(f) for f in out_flags]
 end
 
-"The flag of a result whose parts have the flags `flags`: a TRUTH when each part is one."
-joined_flag(flags) = isempty(flags) ? 0x00 : (reduce(|, flags) & (SELECTED | SOFT)) | (all(truth, flags) ? TRUTH : 0x00)
+"The flag of a value whose parts have the flags `flags`: when each part is a condition, a TRUTH with a soft part, else a HARD."
+joined_flag(flags) = isempty(flags) ? 0x00 : (reduce(|, flags) & (SELECTED | SOFT)) |
+                                             (!all(condition, flags) ? 0x00 : any(truth, flags) ? TRUTH : HARD)
 
 "The results of the MX function `g` as expressions of its inputs `casadi.mx_in(g)`."
 function defining_outputs(g::casadi.Function)
@@ -335,6 +365,9 @@ function smooth_graph(outputs::Vector{MX}, symbols::Vector{MX}, flags_in::Vector
             continue
         elseif op === :OP_INPUT
             flags[o[1]], depth[o[1]] = flags_in[Int(casadi.info(node)["ind"])+1], 0
+            continue
+        elseif op === :OP_CONST
+            flags[o[1]], depth[o[1]] = constant_flag(casadi.nonzeros(casadi.to_DM(node))), 0
             continue
         end
         operand_flags = UInt8[get(flags, j, 0x00) for j in i]
@@ -447,6 +480,14 @@ function smoothed_callee(g::casadi.Function, flags::Vector{UInt8}, s::Smoothing)
     entry
 end
 
+"The options of `g` that say which inputs and results have derivatives, and the default values of its inputs, for `g` with one more input."
+function input_options(g::casadi.Function)
+    n_in, n_out = casadi.n_in(g), casadi.n_out(g)
+    Dict{String,Any}("default_in" => [Float64[casadi.default_in(g, i) for i in 0:n_in-1]; 0.0],
+                     "is_diff_in" => [Bool[casadi.is_diff_in(g, i) for i in 0:n_in-1]; true],
+                     "is_diff_out" => Bool[casadi.is_diff_out(g, j) for j in 0:n_out-1])
+end
+
 """
     transformed_function(g, flags, s, name, input) -> (h, changed, flags)
 
@@ -463,7 +504,7 @@ function transformed_function(g::casadi.Function, flags::Vector{UInt8}, s::Smoot
         width = SX.sym(input)
         symbols = [scalar_symbols(names_in[i+1], casadi.sparsity_in(g, i)) for i in 0:casadi.n_in(g)-1]
         results, out_flags = smooth_scalar(g, [last(x) for x in symbols], flags, width, s)
-        h = Front.Function(name, [SX[first(x) for x in symbols]..., width], results, [names_in; input], names_out)
+        h = Front.Function(name, [SX[first(x) for x in symbols]..., width], results, [names_in; input], names_out, input_options(g))
     else
         width = MX.sym(input)
         # The graph of another function, such as a map or a solver, is one call of it, which `smooth_call` replaces or keeps.
@@ -471,7 +512,7 @@ function transformed_function(g::casadi.Function, flags::Vector{UInt8}, s::Smoot
             Front.Function(derived_name(casadi.name(g), "_call"), x, as_list(casadi.call(g, x, false, false)), names_in, names_out))
         symbols = MX[x for x in casadi.mx_in(graph)]
         results, out_flags = smooth_graph(defining_outputs(graph), symbols, flags, width, s)
-        h = Front.Function(name, [symbols..., width], results, [names_in; input], names_out)
+        h = Front.Function(name, [symbols..., width], results, [names_in; input], names_out, input_options(g))
     end
     h, s.rewrites > before, out_flags
 end
@@ -503,7 +544,7 @@ Rewrite each switch of an SX or MX function or expression into its smooth form o
 `width`, with the forms of [`smooth_step`](@ref) of the kind `kind`.
 
 The function form returns a function with the name of `f` followed by `_smoothed`, the inputs
-and outputs of `f` and one more scalar input named `input`, the width, at the end. The
+and outputs of `f` with their default values and differentiability, and one more scalar input named `input`, the width, at the end. The
 expression form returns an expression in the symbols of `ex` and `width`; it suits a model
 dictionary: `"ode" => smoothed(ode, width; inputs = x)`, with `width` among the
 parameters.
@@ -516,8 +557,8 @@ switch on other inputs is kept.
 | Operation                             | Replacement                                       |
 |:------------------------------------- |:------------------------------------------------- |
 | `a < b`, `a <= b`                     | `smooth_step(b - a, width)`, a soft condition c   |
-| `!c`, `c & d`, `c \\| d`              | `1 - c`, `c d`, `c + d - c d`                     |
-| `if_else(c, a, b)`                    | `c a + (1 - c) b`                                 |
+| `!c`, `c & d`, `c \\| d`              | `1 - c`, `c d`, `1 - (1 - c) (1 - d)`             |
+| `if_else(c, a, b)` without short circuit | `c a + (1 - c) b`                              |
 | `sign`, `abs`, `fmin`, `fmax`, `copysign` | `smooth_sign`, `smooth_abs`, `smooth_min`, `smooth_max`, `smooth_abs(a) smooth_sign(b)` |
 | MX `norm_1`, `norm_inf`, `mmin`, `mmax` | the sum or a fold of the smooth forms           |
 | `==`, `!=`, `floor`, `ceil`, `fmod`, `remainder`, the index of `conditional`, a `linear` interpolant | kept |
@@ -530,9 +571,10 @@ matrix when any element of its operand depends on `inputs`.
 Both branches of `if_else` are weighted by the soft condition within about 19 widths of
 the surface with `:tanh`, so both must be finite there. Farther away the `:tanh` condition
 rounds to exactly 0 or 1, and a branch of weight 0 does not enter the result, even when it
-is NaN. The `:algebraic` condition never reaches 0, so with it both branches must be
-finite everywhere. One width serves all switches, so the
-switching functions need comparable scales.
+is NaN. The `:algebraic` condition reaches 0 only beyond about 1e8 widths, so with it both
+branches must be finite everywhere. One width serves all switches, so the
+switching functions need comparable scales. A condition in an `attachAssert` becomes soft
+too, and the assertion then fails unless the condition is exactly 1.
 
 Throws an `ArgumentError`:
 - for a `kind` other than `:tanh` and `:algebraic`;
@@ -540,7 +582,8 @@ Throws an `ArgumentError`:
 - for SX and MX together;
 - for an `input` name that `f` already has, or an entry of `inputs` that `f` does not have;
 - for a kept operation on a smoothed value, such as `if_else((x > 0) + (y > 0), a, b)`,
-  whose switch would move;
+  whose switch would move, or an `if_else` with short circuit on a condition that is
+  rewritten;
 - for `find` of a smoothed value, or a smoothed value as an element index, such as
   `get_nz(v, false, x > 0)`.
 

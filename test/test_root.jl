@@ -122,3 +122,26 @@ end
     err = try g([zeros(1)], ([0.5],)); nothing catch e; e end
     @test err isa ErrorException && occursin("rootfinder \"none\"", err.msg)
 end
+
+@testset "dual numbers through the rootfinder newton, from any first guess" begin
+    z, p, a, b = MX.sym("z"), MX.sym("p"), MX.sym("a"), MX.sym("b")
+    R = casadi.rootfinder("R", "newton", CasADiCodegen.Function("r", [z, p], [z^2 - p]))
+    f = CasADiCodegen.Function("f", [a, b], [R(a, b)])
+    g = build_function(f; nonzeros = true, expression = Val{false}, expand = false)
+    root(guess, t) = only(only(g([zeros(typeof(t), 1)], ([guess + zero(t)], [t]))))
+    slope(guess, t) = ForwardDiff.derivative(s -> root(guess, s), t)
+    for guess in (1.0, 2.0, 2.0 + 1e-13, 2.0 + 1e-7)
+        @test slope(guess, 4.0) ≈ 1 / 4 rtol = 1e-12
+        @test ForwardDiff.derivative(t -> slope(guess, t), 4.0) ≈ -1 / 32 rtol = 1e-10
+    end
+end
+
+@testset "a singular Jacobian in the rootfinder newton" begin
+    z, p, a, b = MX.sym("z", 2), MX.sym("p"), MX.sym("a", 2), MX.sym("b")
+    residual = CasADiCodegen.Function("r", [z, p], [vcat(z[1] * z[2] - p, z[1]^2 + z[2]^2 - 3p)])
+    R = casadi.rootfinder("R", "newton", residual)
+    f = CasADiCodegen.Function("f", [a, b], [R(a, b)])
+    g = build_function(f; nonzeros = true, expression = Val{false}, expand = false)
+    # The Jacobian is zero at the guess, whose residual is [-1, -3].
+    @test_throws "a singular Jacobian" g([zeros(2)], ([0.0, 0.0], [1.0]))
+end

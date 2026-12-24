@@ -8,14 +8,14 @@
 The operations that switch at a surface of their operand, with the kind of the switch:
 `:jump` of the value, which spoils the first derivatives of a flow through it, or `:kink`
 of the slope, which spoils the derivatives of order 2 and higher. `OP_COPYSIGN` is apart
-(see `record_switch!`). The equality tests, the logical operations and `OP_IF_ELSE_ZERO`
-switch on a set of measure zero of a plain value, or combine comparisons that are counted
-already, so they are not here.
+(see `record_switch!`), as are an equality test, which switches at a surface only when an
+operand is an extremum, and the reads and writes at a computed index. The logical operations
+and `OP_IF_ELSE_ZERO` combine comparisons that are counted already.
 """
 const NONSMOOTH = Dict{Symbol,Symbol}(
     :OP_LT => :jump, :OP_LE => :jump, :OP_SIGN => :jump,
     :OP_FLOOR => :jump, :OP_CEIL => :jump, :OP_FMOD => :jump, :OP_REMAINDER => :jump,
-    :OP_FABS => :kink, :OP_FMIN => :kink, :OP_FMAX => :kink, :OP_LOW => :kink,
+    :OP_FABS => :kink, :OP_FMIN => :kink, :OP_FMAX => :kink, :OP_LOW => :jump,
     :OP_NORM1 => :kink, :OP_NORMINF => :kink, :OP_MMIN => :kink, :OP_MMAX => :kink)
 
 "One switching surface: the operation, its kind, and the inputs of the scanned function on which its operand depends."
@@ -30,15 +30,50 @@ function joined(sets)
     all(s -> s === first_set || s == first_set, sets) ? first_set : union(NO_INPUTS, sets...)
 end
 
-"Add to `found` the switching surfaces of the operation `op` on operands that depend on the inputs `operands`."
-function record_switch!(found::Vector{Switching}, op::Symbol, operands)
+"""
+What the scan knows of a value: the inputs of the scanned function on which it depends, and
+its marks. `WHOLE` marks a value that is a whole number at each point: a truth, a floor, or a
+sum of such values. Its jumps are counted where it is made, so an index that is `WHOLE` does
+not count again. `EXTREMUM` marks the result of a maximum or a minimum.
+"""
+const Known = @NamedTuple{inputs::BitSet, marks::UInt8}
+
+const WHOLE, EXTREMUM = 0x01, 0x02
+
+const WHOLE_RESULTS = (:OP_LT, :OP_LE, :OP_EQ, :OP_NE, :OP_AND, :OP_OR, :OP_NOT, :OP_SIGN, :OP_FLOOR, :OP_CEIL, :OP_LOW, :OP_FIND)
+const WHOLE_ARITHMETIC = (:OP_ADD, :OP_SUB, :OP_MUL, :OP_NEG, :OP_TWICE, :OP_SQ, :OP_FABS, :OP_FMIN, :OP_FMAX, :OP_MMIN, :OP_MMAX, :OP_IF_ELSE_ZERO)
+const EXTREMA = (:OP_FMIN, :OP_FMAX, :OP_MMIN, :OP_MMAX, :OP_NORMINF)
+
+whole(v::Known) = v.marks & WHOLE != 0
+extremum(v::Known) = v.marks & EXTREMUM != 0
+constant_value(values) = Known((NO_INPUTS, all(isinteger, values) ? WHOLE : 0x00))
+
+"The value whose parts are `parts`, such as the nonzeros of a result."
+joined_value(parts) = Known((joined([p.inputs for p in parts]), (all(whole, parts) ? WHOLE : 0x00) | (any(extremum, parts) ? EXTREMUM : 0x00)))
+
+"The value of the operation `op` on `operands`."
+function operation_value(op::Symbol, operands::Vector{Known})
+    op in TRUTH_PRESERVING && return joined_value(operands)
+    is_whole = op in WHOLE_RESULTS || (op in WHOLE_ARITHMETIC && all(whole, operands))
+    Known((joined([v.inputs for v in operands]), (is_whole ? WHOLE : 0x00) | (op in EXTREMA ? EXTREMUM : 0x00)))
+end
+
+"Add to `found` the switching surfaces of the operation `op` on `operands`."
+function record_switch!(found::Vector{Switching}, op::Symbol, operands::Vector{Known})
+    record(kind, inputs) = isempty(inputs) || push!(found, (op = op, kind = kind, inputs = inputs))
     if op === :OP_COPYSIGN
         # copysign(a, b) jumps where b changes its sign, and has a kink where a does.
-        isempty(operands[2]) || push!(found, (op = op, kind = :jump, inputs = operands[2]))
-        isempty(operands[1]) || push!(found, (op = op, kind = :kink, inputs = operands[1]))
+        record(:jump, operands[2].inputs)
+        record(:kink, operands[1].inputs)
     elseif haskey(NONSMOOTH, op)
-        inputs = joined(operands)
-        isempty(inputs) || push!(found, (op = op, kind = NONSMOOTH[op], inputs = inputs))
+        record(NONSMOOTH[op], joined([v.inputs for v in operands]))
+    elseif op in (:OP_EQ, :OP_NE) && any(extremum, operands)
+        # `x == max(x, y)` holds on one side of a surface. CasADi writes the derivative of `mmax` with it.
+        record(:jump, joined([v.inputs for v in operands]))
+    else
+        for index in view(operands, index_operands(op, length(operands)))
+            whole(index) || record(:jump, index.inputs)
+        end
     end
     found
 end
@@ -51,15 +86,21 @@ operation, its kind (see `NONSMOOTH`) and the set of the input places of `f`, fr
 which its operand depends. A function that `f` calls is scanned with the sets of its
 arguments. An MX function is first expanded to scalar code when `expand` is true and
 CasADi can expand it; else the scan reads its matrix nodes, and a set then holds the inputs
-of the whole matrix. The body of a Julia callback, an external function or a solver object
+of the whole matrix. The index of a `Switch` is read in the matrix nodes in both cases, since
+the expansion turns it into equality tests. The body of a Julia callback, an external function or a solver object
 is not scanned: each of its results depends on all its arguments.
 """
 function nonsmooth_findings(f::casadi.Function; expand::Bool = true)
     @requires casadi.is_a(f, "SXFunction") || casadi.is_a(f, "MXFunction") "function \"$(casadi.name(f))\" is not an SX or MX function"
-    sets = [BitSet(i) for i in 1:casadi.n_in(f)]
+    arguments = [Known((BitSet(i), 0x00)) for i in 1:casadi.n_in(f)]
     found = Switching[]
     expanded = expand && casadi.is_a(f, "MXFunction") ? scalar_function(f) : nothing
-    scan_function!(found, expanded === nothing ? f : expanded, sets, Dict{Any,Any}())
+    scan_function!(found, expanded === nothing ? f : expanded, arguments, Dict{Any,Any}())
+    if expanded !== nothing && any(g -> casadi.class_name(g) == "Switch", casadi.find_functions(f))
+        nodes = Switching[]
+        scan_function!(nodes, f, arguments, Dict{Any,Any}())
+        append!(found, filter(s -> s.op === :Switch, nodes))
+    end
     @ensures all(s -> issubset(s.inputs, 1:casadi.n_in(f)), found) "function \"$(casadi.name(f))\": a switching surface depends on an input that the function does not have"
     found
 end
@@ -81,24 +122,18 @@ function scalar_function(f::casadi.Function)
     any(k -> casadi.instruction_id(g, k) == casadi.OP_CALL, 0:casadi.n_instructions(g)-1) ? nothing : g
 end
 
-"""
-The operations whose result is a truth: a comparison or a logical operation. The index of a
-`Switch` that is a truth, as that of a short-circuit `if_else`, switches where the
-comparison does, which is counted already.
-"""
+"The operations whose result is a truth: a comparison or a logical operation."
 const TRUTHS = (:OP_LT, :OP_LE, :OP_EQ, :OP_NE, :OP_AND, :OP_OR, :OP_NOT)
 
 """
-    scan_function!(found, g, sets, cache; truth = false) -> Vector{BitSet}
+    scan_function!(found, g, arguments, cache) -> Vector{Known}
 
-Add to `found` the switching surfaces of a call of the function `g` whose arguments
-depend on the inputs `sets`, one set per argument, and return the set of each result.
-`cache` holds the result of each pair of a function and its sets, so that repeated calls
-are read once. `truth` tells that the first argument is a truth (see `TRUTHS`); a `Switch`
-then does not count its index again.
+Add to `found` the switching surfaces of a call of the function `g` with the values
+`arguments`, one per argument, and return the value of each result. `cache` holds the result
+of each pair of a function and its arguments, so that repeated calls are read once.
 """
-function scan_function!(found::Vector{Switching}, g::casadi.Function, sets::Vector{BitSet}, cache::Dict{Any,Any}; truth::Bool = false)
-    key = (casadi.__hash__(g), sets, truth)
+function scan_function!(found::Vector{Switching}, g::casadi.Function, arguments::Vector{Known}, cache::Dict{Any,Any})
+    key = (casadi.__hash__(g), arguments)
     if haskey(cache, key)
         inner, results = cache[key]
         append!(found, inner)
@@ -107,23 +142,27 @@ function scan_function!(found::Vector{Switching}, g::casadi.Function, sets::Vect
     inner = Switching[]
     class = casadi.class_name(g)
     results = if casadi.is_a(g, "SXFunction")
-        scan_scalar!(inner, g, sets)
+        scan_scalar!(inner, g, arguments, cache)
     elseif casadi.is_a(g, "MXFunction")
-        scan_matrix!(inner, g, sets, cache)
+        scan_matrix!(inner, g, arguments, cache)
     elseif class == "Switch"
-        # The index selects a branch: a jump, unless the comparison that gives it is counted. Each branch is scanned with the other arguments.
-        index, arguments = sets[1], sets[2:end]
-        truth || isempty(index) || push!(inner, (op = :Switch, kind = :jump, inputs = index))
+        # The index selects a branch: a jump, unless the operation that gives it is counted. Each branch is scanned with the other arguments.
+        index = arguments[1]
+        whole(index) || isempty(index.inputs) || push!(inner, (op = :Switch, kind = :jump, inputs = index.inputs))
         info = casadi.info(g)
         branches = [b for b in [info["f"]; info["f_def"]] if b isa casadi.Function && !casadi.is_null(b)]
-        outcomes = [scan_function!(inner, b, arguments, cache) for b in branches]
-        [joined([[index]; [o[j] for o in outcomes]]) for j in 1:casadi.n_out(g)]
+        outcomes = [scan_function!(inner, b, arguments[2:end], cache) for b in branches]
+        map(1:casadi.n_out(g)) do j
+            value = joined_value([o[j] for o in outcomes])
+            Known((joined([index.inputs, value.inputs]), value.marks))
+        end
     elseif class in ("Map", "ThreadMap", "OmpMap")
-        scan_function!(inner, casadi.info(g)["f"]::casadi.Function, sets, cache; truth)
+        scan_function!(inner, casadi.info(g)["f"]::casadi.Function, arguments, cache)
     else
-        class in ("LinearInterpolant", "LinearInterpolantJac") && !isempty(sets[1]) &&
-            push!(inner, (op = :LinearInterpolant, kind = :kink, inputs = sets[1]))
-        fill(joined(sets), casadi.n_out(g))
+        # The derivative of a piecewise linear interpolant is constant on each piece.
+        class in ("LinearInterpolant", "LinearInterpolantJac") && !isempty(arguments[1].inputs) &&
+            push!(inner, (op = :LinearInterpolant, kind = class == "LinearInterpolant" ? :kink : :jump, inputs = arguments[1].inputs))
+        fill(Known((joined([v.inputs for v in arguments]), 0x00)), casadi.n_out(g))
     end
     cache[key] = (inner, results)
     append!(found, inner)
@@ -131,60 +170,76 @@ function scan_function!(found::Vector{Switching}, g::casadi.Function, sets::Vect
 end
 
 "Scan the instructions of the SX function `g` (see `scan_function!`)."
-function scan_scalar!(found::Vector{Switching}, g::casadi.Function, sets::Vector{BitSet})
+function scan_scalar!(found::Vector{Switching}, g::casadi.Function, arguments::Vector{Known}, cache::Dict{Any,Any})
     names = op_names()
-    work = fill(NO_INPUTS, casadi.sz_w(g))
-    results = fill(NO_INPUTS, casadi.n_out(g))
+    work = fill(constant_value(()), casadi.sz_w(g))
+    results = [Known[] for _ in 1:casadi.n_out(g)]
+    nodes = nothing
     for k in 0:casadi.n_instructions(g)-1
-        # Loop invariant: each slot of `work` written so far holds the inputs on which its value depends.
+        # Loop invariant: each slot of `work` written so far holds what is known of its value.
         op = names[casadi.instruction_id(g, k)]
         i, o = casadi.instruction_input(g, k), casadi.instruction_output(g, k)
         if op === :OP_INPUT
-            work[o[1]+1] = sets[i[1]+1]
+            work[o[1]+1] = arguments[i[1]+1]
         elseif op === :OP_CONST
-            work[o[1]+1] = NO_INPUTS
+            work[o[1]+1] = constant_value(casadi.instruction_constant(g, k))
         elseif op === :OP_OUTPUT
-            results[o[1]+1] = joined((results[o[1]+1], work[i[1]+1]))
+            push!(results[o[1]+1], work[i[1]+1])
+        elseif op === :OP_CALL
+            nodes === nothing && (nodes = casadi.instructions_sx(g))
+            callee = casadi.which_function(nodes[k+1])
+            # The instruction lists the nonzeros of the arguments one after the other, and those of the results.
+            called = scan_function!(found, callee, [joined_value(work[i[r].+1]) for r in nonzero_ranges(casadi.nnz_in, callee, casadi.n_in(callee))], cache)
+            for (value, r) in zip(called, nonzero_ranges(casadi.nnz_out, callee, casadi.n_out(callee)))
+                foreach(s -> s >= 0 && (work[s+1] = value), o[r])
+            end
         else
-            operands = BitSet[work[s+1] for s in i if s >= 0]
+            operands = Known[work[s+1] for s in i if s >= 0]
             record_switch!(found, op, operands)
-            value = joined(operands)
+            value = operation_value(op, operands)
             foreach(s -> s >= 0 && (work[s+1] = value), o)
         end
     end
-    results
+    map(joined_value, results)
 end
 
-"Scan the instructions of the MX function `g`, one set per matrix value (see `scan_function!`)."
-function scan_matrix!(found::Vector{Switching}, g::casadi.Function, sets::Vector{BitSet}, cache::Dict{Any,Any})
+"The ranges of the nonzeros of each of the `n` arguments or results of `g` in one list, with `count` the function `nnz_in` or `nnz_out`."
+function nonzero_ranges(count, g::casadi.Function, n::Integer)
+    stops = cumsum(Int[count(g, j) for j in 0:n-1])
+    [(j == 1 ? 1 : stops[j-1] + 1):stops[j] for j in 1:n]
+end
+
+"Scan the instructions of the MX function `g`, one value per matrix (see `scan_function!`)."
+function scan_matrix!(found::Vector{Switching}, g::casadi.Function, arguments::Vector{Known}, cache::Dict{Any,Any})
     names = op_names()
-    work = Dict{Int,BitSet}()
-    truths = Set{Int}()                     # the slots of `work` that hold a truth
-    results = fill(NO_INPUTS, casadi.n_out(g))
+    work = Dict{Int,Known}()
+    unknown = Known((NO_INPUTS, 0x00))
+    results = [Known[] for _ in 1:casadi.n_out(g)]
     for k in 0:casadi.n_instructions(g)-1
-        # Loop invariant: each slot of `work` written so far holds the inputs on which its matrix depends, and `truths` those that hold a truth.
+        # Loop invariant: each slot of `work` written so far holds what is known of its matrix.
         op = names[casadi.instruction_id(g, k)]
         i, o = casadi.instruction_input(g, k), casadi.instruction_output(g, k)
         if op === :OP_OUTPUT
-            results[o[1]+1] = joined((results[o[1]+1], work[i[1]]))
+            push!(results[o[1]+1], work[i[1]])
         elseif op === :OP_INPUT
-            work[o[1]] = sets[Int(casadi.info(casadi.instruction_MX(g, k))["ind"])+1]
-            delete!(truths, o[1])
+            work[o[1]] = arguments[Int(casadi.info(casadi.instruction_MX(g, k))["ind"])+1]
+        elseif op === :OP_CONST
+            work[o[1]] = constant_value(casadi.nonzeros(casadi.to_DM(casadi.instruction_MX(g, k))))
         else
-            operands = BitSet[get(work, s, NO_INPUTS) for s in i]
+            operands = Known[get(work, s, unknown) for s in i]
             if op === :OP_CALL
                 callee = casadi.which_function(casadi.instruction_MX(g, k))
-                truth = !isempty(i) && i[1] in truths
-                called = length(operands) == casadi.n_in(callee) ? scan_function!(found, callee, operands, cache; truth) : fill(joined(operands), length(o))
-                foreach(((j, s),) -> s >= 0 && (work[s] = called[j]; delete!(truths, s)), enumerate(o))
+                called = length(operands) == casadi.n_in(callee) ? scan_function!(found, callee, operands, cache) :
+                         fill(Known((joined([v.inputs for v in operands]), 0x00)), length(o))
+                foreach(((j, s),) -> s >= 0 && (work[s] = called[j]), enumerate(o))
             else
                 record_switch!(found, op, operands)
-                value = joined(operands)
-                foreach(s -> s >= 0 && (work[s] = value; op in TRUTHS ? push!(truths, s) : delete!(truths, s)), o)
+                value = operation_value(op, operands)
+                foreach(s -> s >= 0 && (work[s] = value), o)
             end
         end
     end
-    results
+    map(joined_value, results)
 end
 
 "The places from 1 of the inputs `inputs` of `f`: all with `nothing`, else given by place or by name, one or a collection."
@@ -217,13 +272,15 @@ jump of the value or a kink of the slope.
 !!! details "Which operations count as switching surfaces"
     - a jump of the value: `<` and `>` (both `:OP_LT`), `<=` and `>=` (`:OP_LE`), `sign`,
       `floor`, `ceil`, `fmod`, `remainder`, the sign operand of `copysign` (`:OP_COPYSIGN`),
-      and the index of `conditional` (`:Switch`);
+      CasADi's `low`, the index of `conditional` (`:Switch`), the index of an element
+      (`:OP_GETNONZEROS_PARAM`), an equality test on a maximum or a minimum, and the
+      derivative of a `linear` interpolant (`:LinearInterpolant`);
     - a kink of the slope: `abs` (`:OP_FABS`), `fmin`, `fmax`, the magnitude operand of
-      `copysign`, the MX `norm_1`, `norm_inf`, `mmin` and `mmax`, CasADi's `low`, and a
-      `linear` interpolant (`:LinearInterpolant`).
+      `copysign`, the MX `norm_1`, `norm_inf`, `mmin` and `mmax`, and a `linear`
+      interpolant (`:LinearInterpolant`).
 
-    Equality tests and logical operations are not counted. An `if_else` or a `conditional`
-    whose condition is a comparison counts once, at the comparison.
+    Other equality tests and logical operations are not counted. An `if_else`, a
+    `conditional` or an element index that is a comparison or a `floor` counts once, there.
 
 The integrators warn about
 a surface whose operand depends on the state, or on the time and a parameter together (see

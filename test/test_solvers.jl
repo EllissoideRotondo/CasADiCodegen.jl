@@ -321,3 +321,12 @@ end
     expected = [states(1.0, 1.1), 1.1 * states(1.0, 1.1), by_rate, ForwardDiff.derivative(x0 -> states(x0, 1.1), 1.0), states(1.0, 1.1) + 1.1 * by_rate]
     @test all_agree(evaluated(native(k; solvers), k, [[1.0], [0.0], [1.1]]), expected; rtol = 1e-7)
 end
+
+@testset "the option constraints of kinsol is refused" begin
+    z, p, a, b = MX.sym("z"), MX.sym("p"), MX.sym("a"), MX.sym("b")
+    residual = CasADiCodegen.Function("r", [z, p], [(z - p) * (z + 1)])
+    positive = casadi.rootfinder("positive", "kinsol", residual, Dict("constraints" => [1]))
+    f = CasADiCodegen.Function("f", [a, b], [positive(a, b)])
+    @test_throws "does not keep the option constraints" native(f; solvers = Solvers(nonlinear = SimpleNewtonRaphson()))
+    @test_throws "does not keep the option constraints" SciMLBase.NonlinearProblem(positive, [1.4], [4.0])
+end
