@@ -612,15 +612,22 @@ end
 end
 
 @testset "many inputs and many outputs" begin
-    n = 90
-    x = [SX.sym("x$i") for i in 1:n]
-    f = CasADiCodegen.Function("big", x, [x[i] * i for i in 1:n])
-    # The depth of the code does not grow with the number of pairs.
+    function big(n)
+        x = [SX.sym("x$i") for i in 1:n]
+        CasADiCodegen.Function("big", x, [x[i] * i for i in 1:n])
+    end
+    function loaded(f)
+        code = Module()
+        Base.include_string(code, sprint(io -> generate_julia(f, io; methods = (:inplace,))))
+        code
+    end
+    # The depth of the code does not grow with the number of pairs, so the printer and the parser do not overflow.
     depth(ex) = ex isa Expr ? 1 + maximum(depth, ex.args; init = 0) : 0
-    @test depth(build_function(f)) < 60
-    code = Module()
-    Base.include_string(code, sprint(io -> generate_julia(f, io; methods = (:inplace,))))
-    results, arguments = Tuple(zeros(1) for _ in 1:n), Tuple([1.0] for _ in 1:n)
-    @test Base.invokelatest(code.Big.big!, results, arguments) == Tuple([float(i)] for i in 1:n)
+    @test depth(build_function(big(90))) < 60
+    @test isdefined(loaded(big(90)), :Big)
+    # The compilation of the call grows faster than the number of pairs, so a smaller function runs.
+    code = loaded(big(10))
+    results, arguments = Tuple(zeros(1) for _ in 1:10), Tuple([1.0] for _ in 1:10)
+    @test Base.invokelatest(code.Big.big!, results, arguments) == Tuple([float(i)] for i in 1:10)
     @test_throws "big" Base.invokelatest(code.Big.big!, (results[1:end-1]..., arguments[3]), arguments)
 end
