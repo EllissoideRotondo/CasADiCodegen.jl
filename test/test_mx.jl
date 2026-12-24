@@ -589,6 +589,10 @@ const INDEXED = [
     "nonzeros at a slice plus indices" => (:OP_GETNONZEROS_PARAM, (v, x, i, j) -> casadi.get_nz(v, false, casadi.Slice(1, 5, 2), i)),
     "nonzeros at sums of indices" => (:OP_GETNONZEROS_PARAM, (v, x, i, j) -> casadi.get_nz(v, false, i, j)),
     "assignment at indices" => (:OP_SETNONZEROS_PARAM, (v, x, i, j) -> (y = 2 * v; casadi.set_nz(y, x[1:2], false, i); y)),
+    "assignment without elements" => (:OP_SETNONZEROS_PARAM, (v, x, i, j) -> (y = 2 * v; casadi.set_nz(y, MX(0, 1), false, Int[]); y)),
+    "nonzeros of an array without elements" => (:OP_GETNONZEROS_PARAM, (v, x, i, j) -> casadi.get_nz(1 * MX(0, 1), false, i)),
+    "nonzeros of the indices at the indices" => (:OP_GETNONZEROS_PARAM, (v, x, i, j) -> casadi.get_nz(i, false, i)),
+    "assignment of the indices at the indices" => (:OP_SETNONZEROS_PARAM, (v, x, i, j) -> (y = 2 * v; casadi.set_nz(y, i, false, i); y)),
     "sum at indices" => (:OP_ADDNONZEROS_PARAM, (v, x, i, j) -> casadi.jtimes(casadi.get_nz(v, false, i), v, x[1:2], true)),
     "sum at indices plus a slice" => (:OP_ADDNONZEROS_PARAM, (v, x, i, j) -> casadi.jtimes(casadi.get_nz(v, false, i, casadi.Slice(1, 5, 2)), v, reshape(x, 2, 2), true)),
     "sum at sums of indices" => (:OP_ADDNONZEROS_PARAM, (v, x, i, j) -> casadi.jtimes(casadi.get_nz(v, false, i, j), v, reshape(x, 2, 2), true)),
@@ -609,6 +613,14 @@ const INDEXED_INPUTS = [[[-1.0, 0.0, 0.5, 2.0, 3.0, 6.0], [1.5, -2.5, 3.5, 0.25]
         g = build_function(f; nonzeros = true, expression = Val{false}, expand = false)
         @test all(isequal(mx_casadi(f, x), g([fill(NaN, n) for n in nnz_out(f)], Tuple(x))) for x in INDEXED_INPUTS)
     end
+end
+
+@testset "a sparse value at indices is refused" begin
+    write(value) = indexed_function((v, x, i, j) -> (y = 2 * v; casadi.set_nz(y, value(x), false, i); y))
+    empty = write(x -> MX(2, 1))
+    @test_throws "make the value dense" build_function(empty; expression = Val{false}, expand = false)
+    g = build_function(write(x -> casadi.densify(MX(2, 1))); nonzeros = true, expression = Val{false}, expand = false)
+    @test g([fill(NaN, 6)], ([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], zeros(4), [0.0, 2.0], zeros(2))) == [[0.0, 4.0, 0.0, 8.0, 10.0, 12.0]]
 end
 
 # CasADi 3.8.2 evaluates a write at a fixed slice plus indices wrongly, with values from other
@@ -731,4 +743,11 @@ end
     src = Module()
     Base.include_string(src, text)
     @test Base.invokelatest((r, a) -> src.Scale.scale_nonzeros!(r, a), [zeros(n), zeros(n), zeros(3)], (w, [3.0]))[1] ≈ 3.0 .* w
+end
+
+@testset "norm of a matrix without nonzeros has the derivative zero" begin
+    x, q = MX.sym("x", 3), MX.sym("q", casadi.Sparsity(4, 2))
+    f = CasADiCodegen.Function("empty_norm", [x, q], [x * casadi.norm_fro(q)])
+    g, _ = build_function(f; expression = Val{false}, expand = false)
+    @test ForwardDiff.jacobian(v -> g(v, zeros(4, 2)), [1.0, 2.0, 3.0]) == zeros(3, 3)
 end

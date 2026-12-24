@@ -98,6 +98,11 @@ end
     @test only(casadi_eval(f, 2.0)[1]) ≈ 2pi
 end
 
+@testset "matrices without elements keep their shape" begin
+    f = casadi_function("empty", [x, Matrix{Symbolics.Num}(undef, 0, 2)], [Matrix{Symbolics.Num}(undef, 2, 0), x])
+    @test CasADiCodegen.casadi.size_in(f, 1) == (0, 2) && CasADiCodegen.casadi.size_out(f, 0) == (2, 0)
+end
+
 @testset "a symbol that is an input twice is refused" begin
     @test_throws r"x.*twice" casadi_function("f", [x, x], [x + 1])
 end

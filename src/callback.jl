@@ -31,6 +31,15 @@ JuliaCall(name, f, nargs, shapes_in, shapes_out, nnz_in, nnz_out) =
 "The position of each result of `call` among those that its Julia function returns, and their number."
 returned_positions(call::JuliaCall) = cumsum(call.returned), count(call.returned)
 
+# The errors of a Julia function that returns another number of results or of elements; the count follows.
+count_message(call::JuliaCall, returned) = "Julia function \"$(call.name)\": the function needs $returned result$(returned == 1 ? "" : "s"), got "
+length_message(call::JuliaCall, o, n) = "Julia function \"$(call.name)\": result $o needs $n elements, got "
+
+"Return the statement that checks how many results `y`, the value of the Julia function, holds."
+count_check(call::JuliaCall, y) = (returned = count(call.returned);
+    returned == 0 ? nothing : :((($y isa Tuple) ? length($y) : 1) == $returned || throw(DimensionMismatch(
+        string($(count_message(call, returned)), $y isa Tuple ? length($y) : 1)))))
+
 "A callback that has a record: `call` is the record and `evaluate` takes every argument."
 abstract type RecordedCallback <: casadi.Callback end
 
@@ -69,9 +78,13 @@ function casadi.eval_(cb::RecordedCallback, arg)
     # An input that is a structural zero has no values to shape; no function reads it.
     y = results(cb.evaluate((n == 0 ? Float64[] : shaped(casadi.nonzeros(a), dims)
                              for (a, dims, n) in zip(arg, call.shapes_in, call.nnz_in))...))
-    positions, _ = returned_positions(call)
-    map(call.shapes_out, call.nnz_out, positions) do dims, n, position
-        n == 0 ? casadi.DM(pattern(dims, 0)) : casadi.DM(dense(dims), casadi.DM(Vector{Float64}(vec(y[position]))))
+    positions, returned = returned_positions(call)
+    returned == 0 || length(y) == returned || throw(DimensionMismatch(count_message(call, returned) * string(length(y))))
+    map(eachindex(positions), call.shapes_out, call.nnz_out, positions) do o, dims, n, position
+        n == 0 && return casadi.DM(pattern(dims, 0))
+        value = y[position]
+        length(value) == n || throw(DimensionMismatch(length_message(call, o, n) * string(length(value))))
+        casadi.DM(dense(dims), casadi.DM(Float64[value...]))
     end
 end
 

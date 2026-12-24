@@ -28,6 +28,34 @@ pitchfork_problem = BK.BifurcationProblem(pitchfork, [:y => 0.5, :x => 1.0], [:�
     @test BK.record_from_solution(pb, u, 0.25) == (x = 0.3, μ = 0.25, square = 0.3^2)
 end
 
+@testset "another parameter through re_make" begin
+    # (a + 2b) x - x³: the normal form in b has twice the coefficient of the one in a.
+    a, b = SX.sym("a"), SX.sym("b")
+    f = CasadiFunction("two", [x, vcat(a, b)], [(a + 2b) * x - x^3 + b])
+    first_problem = BK.BifurcationProblem(f, [0.0], [0.5, -1.0], :a; record_from_solution = (:a, :b))
+    pb = BK.re_make(first_problem; lens = BK.@optic(_[2]))
+    @test BK.R01(pb, [0.3], [0.5, 2.0]) ≈ [2 * 0.3 + 1] && BK.R11(pb, [0.3], [0.5, 2.0], [1.0]) ≈ [2.0]
+    @test BK.record_from_solution(pb, [0.3], 7.0) == (a = 0.5, b = 7.0)
+    # The first problem keeps its parameter, and other changes keep the derivatives.
+    @test BK.R01(first_problem, [0.3], [0.5, 2.0]) ≈ [0.3]
+    @test BK.R01(BK.re_make(pb; u0 = [1.0]), [0.3], [0.5, 2.0]) ≈ [1.6]
+    given = (; record_from_solution = (u, q; k...) -> (first = u[1],))
+    @test BK.record_from_solution(BK.re_make(first_problem; lens = BK.@optic(_[2]), given...), [0.3], 7.0) == (first = 0.3,)
+end
+
+@testset "record along a curve of folds" begin
+    # c1 + c2 x - x³ has folds at c2 = 3x², c1 = -2x³.
+    c1, c2 = SX.sym("c1"), SX.sym("c2")
+    f = CasadiFunction("fold", [x, vcat(c1, c2)], [c1 + c2 * x - x^3])
+    pb = BK.BifurcationProblem(f, [-1.2], [-1.0, 1.0], :c1; record_from_solution = (:x, :c1, :c2))
+    options = BK.ContinuationPar(p_min = -1.0, p_max = 1.0, ds = 0.01, dsmax = 0.05, nev = 1)
+    branch = BK.continuation(pb, BK.PALC(), options)
+    place = findfirst(point -> point.type in (:bp, :fold), branch.specialpoint)
+    folds = BK.continuation(branch, place, BK.@optic(_[2]), BK.ContinuationPar(options; p_min = 0.5, p_max = 1.5, max_steps = 10))
+    @test length(folds.branch) > 5
+    @test folds.branch.c2 ≈ folds.param && folds.branch.c2 ≈ 3 .* folds.branch.x .^ 2 && folds.branch.c1 ≈ -2 .* folds.branch.x .^ 3
+end
+
 @testset "branch point and Hopf point of a continuation" begin
     options = BK.ContinuationPar(p_min = -1.0, p_max = 1.0, nev = 2)
     branch = BK.continuation(pitchfork_problem, BK.PALC(), options)
@@ -43,6 +71,15 @@ end
     branch = BK.continuation(hopf, BK.PALC(), options)
     points = filter(point -> point.type == :hopf, branch.specialpoint)
     @test length(points) == 1 && abs(only(points).param) < 1e-3
+end
+
+@testset "continuation to both sides of the first point" begin
+    # BifurcationKit.jl makes a deep copy of the problem for it. The copy still changes its parameter.
+    options = BK.ContinuationPar(p_min = -1.5, p_max = -0.5)
+    branch = BK.continuation(pitchfork_problem, BK.PALC(), options; bothside = Val(true))
+    @test all(extrema(branch.param) .≈ (-1.5, -0.5))
+    copied = BK.re_make(deepcopy(pitchfork_problem); lens = BK.@optic(_[2]))
+    @test BK.R01(copied, [0.3, 0.2], [0.5, 2.0]) ≈ [0.2, 0.0]
 end
 
 @testset "matrix code of a mapped residual" begin

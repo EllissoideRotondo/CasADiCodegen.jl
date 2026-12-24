@@ -390,7 +390,6 @@ function index_data(op::Symbol, node, slots)
         source = c_source(casadi.Function("node", casadi.symvar(node), [node]))
         return (; mode = parse(Int, c_call(source, "low")[4]))
     end
-    occursin("SetNonzerosSliceParam", casadi.class_name(node)) && return slice_write_data(op, node, slots)
     reads = op === :OP_GETNONZEROS_PARAM
     distinct = [d for d in eachindex(slots) if findfirst(==(slots[d]), slots) == d]
     same = [findfirst(==(s), slots) for s in slots]              # operand => the first operand with its slot
@@ -400,6 +399,13 @@ function index_data(op::Symbol, node, slots)
     range = sizes[1]                                             # the indices are those of the first operand
     keys = (reads ? 2 : 3):length(slots)
     count = reads ? casadi.nnz(casadi.sparsity(node)) : sizes[2]
+    by_index = [mod1(e, sizes[keys[1]]) for e in 1:count]
+    direct = IndexForm((zeros(Int, count), by_index, Int[]))
+    # CasADi takes the values of a write from the nonzeros of the operand, and reads other memory when there are fewer than indices.
+    @requires reads || casadi.is_dense(casadi.dep(node, 1)) "operation $op writes a sparse value of size $(size(casadi.dep(node, 1))) at indices that are not constant; make the value dense, with `densify`"
+    # Without elements to read from or to write to, each index is out of range.
+    (count == 0 || range == 0) && return direct
+    occursin("SetNonzerosSliceParam", casadi.class_name(node)) && return slice_write_data(op, node, slots)
     # Operands for an evaluation: distinct values that are no whole numbers, and indices `shift + 3j` in and near the range.
     function operands(shift)
         values = [[0.37 * k + 0.11 * d + 1.3 for k in 1:sizes[d]] for d in eachindex(slots)]
@@ -412,10 +418,12 @@ function index_data(op::Symbol, node, slots)
     if length(keys) == 2
         ni = sizes[keys[1]]
         push!(forms, (; offsets = zeros(Int, count), first = [mod1(e, ni) for e in 1:count], second = [(e - 1) ÷ ni + 1 for e in 1:count]))
+    elseif occursin("NonzerosParamVector", casadi.class_name(node))
+        push!(forms, direct)
     elseif sizes[keys[1]] > 0 && count % sizes[keys[1]] == 0
         nk = sizes[keys[1]]
         ns = count ÷ nk                                          # the length of the fixed slice
-        inner, outer = [mod1(e, nk) for e in 1:count], [(e - 1) ÷ ns + 1 for e in 1:count]
+        inner, outer = by_index, [(e - 1) ÷ ns + 1 for e in 1:count]
         if reads
             # With all indices zero and the tags 1, 2, ... as values, each result is its offset plus one.
             tags = operands(nothing)
@@ -564,11 +572,12 @@ function table_data(op::Symbol, node, slots)
         check_bspline(data, (x, c) -> only(evaluate(c === nothing ? Vector{Float64}[x] : Vector{Float64}[x, c])))
         data
     elseif op === :OP_EINSTEIN
-        @requires allunique(slots) "operation $op: an operand that is used twice is not supported"
         terms = einstein_terms(source)
         values = [[0.37 * k + 0.11 * d + 1.3 for k in 1:n] for (d, n) in enumerate(sizes)]
-        model = copy(values[1])
-        foreach(((kz, kx, ky),) -> model[kz] += values[2][kx] * values[3][ky], terms)
+        # The three operands, of which two or three can be one array.
+        start, x, y = values[[findfirst(==(s), unique(slots)) for s in slots]]
+        model = copy(start)
+        foreach(((kz, kx, ky),) -> model[kz] += x[kx] * y[ky], terms)
         @ensures isapprox(model, only(evaluate(values)); rtol = 1e-12) "the terms of the tensor product must reproduce CasADi"
         (; terms)
     else

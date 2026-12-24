@@ -27,6 +27,9 @@ these differences:
   such as `casadi.sparsity_out(f, 0)`.
 - A chained comparison such as `-2 <= w[1] <= 2` is not a constraint, since Julia
   evaluates it with `&&`; write `bounded(-2, w[1], 2)`.
+- `Matrix(d)` gives the numbers of a `DM` as a Julia matrix. Do not call `casadi.full(d)` or
+  `casadi.sparse(d)`: in CasADiNative.jl 0.2 they return an invalid object, which can end
+  the Julia process.
 
 ## Generate code from a CasADi function
 

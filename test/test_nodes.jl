@@ -164,6 +164,8 @@ end
     cases = ["one index left" => CasADiCodegen.Function("t", [A, B, y], [casadi.einstein(A, B, [2, 3, 4], [4, 3], [2], [-1, -2, -3], [-3, -2], [-1])]),
              "added to a value" => CasADiCodegen.Function("t", [A, B, y], [casadi.einstein(A, B, y, [2, 3, 4], [4, 3], [2], [-1, -2, -3], [-3, -2], [-1])]),
              "outer product" => CasADiCodegen.Function("t", [A, B, y], [casadi.einstein(B, y, [12], [2], [12, 2], [-1], [-2], [-1, -2])]),
+             "one operand twice" => (b = 2 * B[1:9]; CasADiCodegen.Function("t", [A, B, y], [casadi.einstein(b, b, [3, 3], [3, 3], [3, 3], [-1, -2], [-2, -3], [-1, -3])])),
+             "one operand three times" => (b = 2 * B[1:9]; CasADiCodegen.Function("t", [A, B, y], [casadi.einstein(b, b, b, [3, 3], [3, 3], [3, 3], [-1, -2], [-2, -3], [-1, -3])])),
              "its gradient" => CasADiCodegen.Function("t", [A, B, y], [casadi.gradient(casadi.dot(casadi.einstein(A, B, [2, 3, 4], [4, 3], [2], [-1, -2, -3], [-3, -2], [-1]), y), A)])]
     @testset "$label" for (label, f) in cases
         @test :OP_EINSTEIN in node_ops(f)

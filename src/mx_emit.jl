@@ -333,11 +333,11 @@ function julia_call_statements(em::Emission, ins::MXInstruction, at::Vector{Int}
         (slot == 0 || n == 0) && continue
         value = returned == 1 ? :(y isa Tuple ? y[1] : y) : :(y[$(positions[o])])
         push!(copies, :(length($value) == $n || throw(DimensionMismatch(
-            string($("Julia function \"$(call.name)\": result $o needs $n elements, got "), length($value))))))
+            string($(length_message(call, o, n)), length($value))))))
         push!(copies, :(copyto!($(part(writes[slot], n)), $value)))
     end
     # The call is not a part of the code that runs without bounds checks.
-    Any[Expr(:let, :(y = $(em.ref(:Helpers, :checked))($name, $(arguments...))), Expr(:block, copies...))]
+    Any[Expr(:let, :(y = $(em.ref(:Helpers, :checked))($name, $(arguments...))), Expr(:block, count_check(call, :y), copies...))]
 end
 
 """
@@ -370,6 +370,7 @@ function linear_statements(em::Emission, ins::MXInstruction, out, at, sizes, scr
     elseif op === :OP_DOT
         fold(:(zero(eltype(w))), i -> :($result + $(element(at[1], i)) * $(element(at[2], i))))
     elseif op === :OP_NORMF
+        sizes[1] == 0 && return Any[:($result = zero(eltype(w)))]     # the derivative of `sqrt` at zero is not finite
         Any[fold(:(zero(eltype(w))), i -> :($result + $(element(at[1], i)) * $(element(at[1], i))))...,
             :($result = $(build(:OP_SQRT, result)))]
     elseif op === :OP_NORM1

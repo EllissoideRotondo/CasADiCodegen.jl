@@ -206,9 +206,47 @@ function Base.copyto!(dest::AbstractArray, bc::Base.Broadcast.Broadcasted{Front.
 end
 element_value(value::casadi.DM, k) = Float64(value[k])
 element_value(value, k) = value[k]
-function Base.copyto!(dest::CasadiMatrix, bc::Base.Broadcast.Broadcasted{Front.CasadiStyle})
-    dest[:, :] = convert(typeof(dest), Front._bceval(bc))
+Base.copyto!(dest::CasadiMatrix, bc::Base.Broadcast.Broadcasted{Front.CasadiStyle}) = write_block!(dest, Front._bceval(bc))
+
+"""
+    Block(parent, places)
+
+The destination `parent[places...]` of an in-place broadcast such as `A[1:2] .= x`. The index
+of a CasADi matrix gives a copy, so the broadcast writes to the `parent` itself.
+"""
+struct Block{A,I}
+    parent::A
+    places::I
+end
+Base.dotview(A::Union{CasadiMatrix,Front.NZ}, places...) = Block(A, places)
+Base.Broadcast.materialize!(dest::Union{Block,CasadiMatrix}, value) = write_block!(dest, value)
+Base.Broadcast.materialize!(dest::Union{Block,CasadiMatrix}, bc::Base.Broadcast.Broadcasted{<:Any}) = write_block!(dest, Front._bceval(bc))
+function write_block!(dest::CasadiMatrix, value)
+    dest[:, :] = fitted(typeof(dest), value, size(dest))
     dest
+end
+function write_block!(dest::Block, value)
+    current = dest.parent[dest.places...]
+    dest.parent[dest.places...] = fitted(typeof(current), value, size(current))
+    dest
+end
+
+"""
+    fitted(T, value, (r, c)) -> T
+
+Return the result `value` of a broadcast, a number, an array or a CasADi matrix, as a matrix of
+type `T` that is one element or has the size `r` x `c`: a row or a column repeats, and a vector
+fits a row or a column of its length. Any other size throws a `DimensionMismatch`.
+"""
+function fitted(::Type{T}, value, (r, c)) where {T}
+    v = value isa Tuple ? collect(value) : value
+    m = v isa AbstractArray && !isempty(v) ? casadi_matrix(T, v) : v isa AbstractArray ? T(size(v, 1), size(v, 2)) : graph_element(T, v)
+    length(m) == 1 && return m
+    p, q = size(m)
+    (p, q) == (r, c) && return m
+    1 in (r, c) && 1 in (p, q) && p * q == r * c && return casadi.transpose(m)
+    p in (1, r) && q in (1, c) || throw(DimensionMismatch("broadcast: a result of size $((p, q)) does not fit a block of size $((r, c))"))
+    casadi.repmat(m, r ÷ p, c ÷ q)
 end
 
 """

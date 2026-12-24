@@ -99,21 +99,42 @@ function run!(state, s::Solver)
     x0 = state.sol.prob.u0
     t0, tf = span(s, state.p, typeof(state.t))
     t0 == tf && return copyto!(state.u, x0)
-    # An arc of no length between two events at the same time has the derivatives by its times.
-    iszero(SciMLBase.value(tf - t0)) && return copyto!(state.u, small_step(s.rhs, x0, state.p, t0, tf - t0))
-    restart!(state, x0, s.options; t0, tf)
+    # An arc between two events at the same time is too short for the steps of a solver, and has the derivatives by its times.
+    almost_equal(t0, tf) && return copyto!(state.u, small_step(s.rhs, x0, state.p, t0, tf - t0))
+    stop = solver_time(tf)
+    restart!(state, x0, s.options; t0, tf = stop)
     SciMLBase.solve!(state)
     code = state.sol.retcode
     SciMLBase.successful_retcode(code) || error("integrator \"$(s.name)\": the solver stopped with the return code $code")
+    derivative_order(typeof(tf)) > 1 && copyto!(state.u, small_step(s.rhs, state.u, state.p, stop, tf - stop))
     state.u
+end
+
+"""
+    solver_time(t) -> time
+
+Return the time of a run of the solver for the time `t`: without its derivatives when they are
+of order two or more. An implicit solver divides by its step, and the second derivative of `1 / dt`
+grows with `1 / dt^3`, so that the rounding errors of a short run exceed the tolerances. One
+`small_step` of no length then gives the state the derivatives by the time.
+"""
+solver_time(t::T) where {T} = derivative_order(T) > 1 ? T(SciMLBase.value(t)) : t
+
+"The number of floating-point steps of the time below which a run is one step of `small_step`."
+const SHORT_RUN = 1024
+
+"True when a run from `t0` to `tf` has no length, or at most `SHORT_RUN` floating-point steps of the time."
+function almost_equal(t0, tf)
+    from, to = SciMLBase.value(t0), SciMLBase.value(tf)
+    abs(to - from) <= SHORT_RUN * eps(max(abs(from), abs(to)))
 end
 
 """
     small_step(rhs, u, q, t, dt) -> later
 
 Return the state at the time `t + dt` from the state `u` at `t`, with one step of the classical
-Runge-Kutta method. It is for a `dt` that is zero, or almost zero, as a plain number and
-carries derivatives, such as a dual number: the derivatives are then exact to order four.
+Runge-Kutta method. It is for a `dt` that is zero, or almost zero, as a plain number. When
+`dt` carries derivatives, such as a dual number, they are exact to order four.
 """
 function small_step(rhs, u, q, t, dt)
     moved(flow, h) = CasADiCodegen.Codegen.consistent!(u .+ h .* flow, rhs, q, t + h)
@@ -446,7 +467,7 @@ end
 """
     EventSolver
 
-The Julia function `(z0, x0, p, t0, tf) -> (te, i)`, or `(z0, x0, t0, tf) -> (te, i)`, that
+The Julia function `(z0, x0, p, before, t0, tf) -> (te, i)`, or the same without `p`, that
 integrates `rhs` from `t0` toward `tf` with the SciML algorithm `alg` and returns the time of
 the first event, where an element of the event function `zero` changes its sign, and the
 place `i` of that element, from 1. The second element of the guess `z0` is the place of the
@@ -454,6 +475,12 @@ event at `t0`, or 0 when the search does not start at an event (see `near_surfac
 `exact`, a call throws
 when no event comes before `tf`; otherwise it returns `(tf, 0)`. A call throws when the
 solver stops before `tf` for another reason, such as `maxiters`.
+
+`before` holds the elements of `zero` at the state before the transition of the event at `t0`.
+That state comes from another integration than the search that found the event, so its elements
+that are zero in the search have the difference of the two integrations here. This difference can
+be much larger than the tolerances at `x0`, for example for a coordinate that was large
+earlier. The search takes an element within `BEFORE_MARGIN` times that difference as on its surface.
 
 `direction` selects the change of sign: any with 0, from negative to positive with 1, and
 from positive to negative with -1. The last `switching` elements, the switches of a model
@@ -487,17 +514,18 @@ struct EventSolver{F,Z,A,O}
 end
 
 function (s::EventSolver)(guess, x0, rest...)
-    q = length(rest) == 3 ? rest[1] : CasADiCodegen.Codegen.NO_PARAMETERS
+    q = length(rest) == 4 ? rest[1] : CasADiCodegen.Codegen.NO_PARAMETERS
     T = float(promote_type(eltype(guess), eltype(x0), eltype(q), eltype(rest[end-1]), eltype(rest[end])))
     t0, tf = T(rest[end-1][1]), T(rest[end][1])
     if s.width > 1 && derivative_order(T) > 0
         plain(v) = SciMLBase.value.(v)
-        found = s(plain(guess), plain(x0), plain(q), plain(rest[end-1]), plain(rest[end]))
+        found = s(plain(guess), plain(x0), plain(q), plain(rest[end-2]), plain(rest[end-1]), plain(rest[end]))
         te = iszero(found[2]) ? tf : event_derivatives(s, T, x0, q, t0, tf, found)
         return StaticArrays.SVector{3,T}(te, found[2], found[3])
     end
     if SciMLBase.value(tf) != SciMLBase.value(t0)
         state = search_state!(s, T, x0, q, t0, tf)
+        state.before .= SciMLBase.value.(rest[end-2])
         # The second element of the guess is the place of the event at `t0`, or 0 when there is none.
         previous = something(findfirst(j -> abs(guess[2] - j) < 0.5, 1:s.width), 0)
         if s.width == 1
@@ -536,7 +564,7 @@ integer that the number type `T` holds, at most 2^51, so that `floor(key + 0.5)`
 """
 function search_key(::Type{T}, state, t0, tf, previous::Int) where {T}
     integrator = state.integrator
-    bits = hash(integrator.sol.prob.u0, hash(integrator.p, hash((t0, tf, previous, state.key[]))))
+    bits = hash(integrator.sol.prob.u0, hash(integrator.p, hash(state.before, hash((t0, tf, previous, state.key[])))))
     Float64(T((bits >> 13) | 1))
 end
 
@@ -553,8 +581,18 @@ function event_derivatives(s::EventSolver, ::Type{T}, x0, q, t0, tf, found) wher
     state.start[], state.place[] = t0, Int(found[2])
     # An event at the start of the run has the state there. Two equal times can carry different derivatives.
     at_once = found[1] == SciMLBase.value(t0)
-    restart!(integrator, integrator.sol.prob.u0, s.options; t0, tf = at_once ? tf : te)
-    if !at_once
+    short = !at_once && almost_equal(t0, te)
+    if short
+        # The solver has no step for this length (see `Solver`).
+        restart!(integrator, small_step(s.rhs, integrator.sol.prob.u0, integrator.p, t0, te - t0), s.options; t0 = te, tf = te + (tf - t0))
+    elseif at_once
+        restart!(integrator, integrator.sol.prob.u0, s.options; t0, tf)
+    else
+        start, u0 = solver_time(t0), integrator.sol.prob.u0
+        derivative_order(T) > 1 && (u0 = small_step(s.rhs, u0, integrator.p, t0, start - t0))
+        restart!(integrator, u0, s.options; t0 = start, tf = te)
+    end
+    if !(at_once || short)
         SciMLBase.solve!(integrator)
         code = integrator.sol.retcode
         SciMLBase.successful_retcode(code) && SciMLBase.value(integrator.t) == found[1] ||
@@ -634,17 +672,24 @@ function run!(state, s::EventSolver, t0, tf, previous::Int = 0)
     integrator, near = state.integrator, state.near
     state.start[], state.place[] = t0, 0
     restart!(integrator, integrator.sol.prob.u0, s.options; t0, tf)
+    state.scale .= abs.(SciMLBase.value.(integrator.u))
     s.width > 1 && next_at_once!(state, s, t0, previous) && return true
     # An element that leaves its surface can come back at once, and that second change of its sign is an event.
     returns(j) = j > s.width - s.switching ? near[j] == 1 : near[j] != 0 && s.direction != near[j]
     near_surface!(near, s.zero.zero, s.rhs, integrator, j -> true; far = true)
     any(returns, eachindex(near)) && returns_soon(s.zero.zero, s.rhs, integrator, s.width, returns) && short_step!(integrator, integrator.dt)
-    near_surface!(near, s.zero.zero, s.rhs, integrator, j -> (j == previous || state.cluster[j] != 0) && j <= s.width - s.switching)
+    near_surface!(near, s.zero.zero, s.rhs, integrator, j -> (j == previous || state.cluster[j] != 0) && j <= s.width - s.switching; state.before)
     # The return code after a step is `Success` when the run can continue.
     continues() = integrator.sol.retcode in (SciMLBase.ReturnCode.Default, SciMLBase.ReturnCode.Success)
     while any(!iszero, near) && continues() && integrator.tdir * integrator.t < integrator.tdir * tf
         SciMLBase.step!(integrator)
+        widen_scale!(state)
         continues() && leave_surface!(near, s.name, s.zero.zero, s.rhs, integrator, returns)
+    end
+    # Only the record of an event of several elements needs the scale (see `record_event!`).
+    while s.width > 1 && continues() && integrator.tdir * integrator.t < integrator.tdir * tf
+        SciMLBase.step!(integrator)
+        widen_scale!(state)
     end
     continues() && SciMLBase.solve!(integrator)
     code = integrator.sol.retcode
@@ -653,6 +698,9 @@ function run!(state, s::EventSolver, t0, tf, previous::Int = 0)
     code == SciMLBase.ReturnCode.Success && return false
     error("integrator \"$(s.name)\": the search for an event stopped at the time $(integrator.t) with the return code $code")
 end
+
+"Make `state.scale` the largest magnitude of each state at the ends of the steps of the run so far."
+widen_scale!(state) = (state.scale .= max.(state.scale, abs.(SciMLBase.value.(state.integrator.u))))
 
 """
     Stop(place, start, direction, switches, near, crossed, before, after, zero, rhs)
@@ -690,6 +738,14 @@ counts(a::Stop, j, crossing) = j >= a.switches ? crossing == -1 : a.direction ==
 
 "The number of floating-point steps of the time after the start of a run in which a change of sign is not an event (see `Stop`)."
 const START_STEPS = 8
+
+"""
+The number of floating-point steps of the time after an event within which another element that
+is near its surface is the next event at that time (see `next_at_once!`). It is more than
+`START_STEPS`, in which the search does not see a change of sign: the time from the slope of the element
+has an error, and the spacing of the numbers doubles at a power of two.
+"""
+const NEXT_STEPS = 4 * START_STEPS
 
 "True when the time of `integrator` is within `START_STEPS` floating-point steps of the start of the run."
 at_start(a::Stop, integrator) = abs(integrator.t - a.start[]) <= START_STEPS * eps(max(abs(integrator.t), abs(a.start[])))
@@ -760,6 +816,7 @@ function make_state(s::EventSolver, ::Type{S}, u0::Vector, q0::Vector, t0, tf) w
     options = s.width > 1 && derivative_order(T) > 0 ? s.options : with_callback(callback, s.options)
     integrator = SciMLBase.init(problem, s.alg; save_everystep = false, save_start = false, save_end = false, PREPARED..., options...)
     (; integrator, stop, place = stop.place, start = stop.start, near = stop.near, key = Ref(0.0),
+       before = zeros(s.width), scale = zeros(length(u0)),
        cluster = zeros(Int, s.width), clusters = Dict{Float64,Vector{Int}}(), keys = Float64[], oldest = Ref(1))
 end
 
@@ -784,7 +841,7 @@ next, and 0 for one that is away from its surface. An event is next for an eleme
 changed its sign in the last step before the event, because the search returns one element
 only, and its times have an error. It is also next for an element so near to its surface that
 the search that starts here can begin on the other side: the state there comes from another
-integration, and differs by about the tolerances (see `surface_band`).
+integration, and differs by about the tolerances for the largest states of the run (see `surface_band`).
 
 A number from the start of the run stays only while the element is in the same passage of its
 surface: it moves in the same direction, and moved less than the width of the band since then.
@@ -795,13 +852,13 @@ function record_event!(state, s::EventSolver, key::Float64)
     t, place = Float64(SciMLBase.value(integrator.t)), state.place[]
     elapsed = abs(t - Float64(SciMLBase.value(state.start[])))
     g, rate = surface_motion(s.zero.zero, s.rhs, integrator, s.width)
-    band = surface_band(s.zero.zero, integrator, g)
+    band = surface_band(s.zero.zero, integrator, g, state.scale)
     before = similar(g)                                   # the elements at the start of the last step
     s.zero(before, integrator.uprev, integrator.tprev, integrator)
     for j in eachindex(cluster)
         # Loop invariant: the elements of `cluster` before `j` have the numbers of the record, and the others those of the start of the run.
         x, v = SciMLBase.value(g[j]), SciMLBase.value(rate[j])
-        near = max(band[j], START_STEPS * eps(t) * abs(v))
+        near = max(band[j], NEXT_STEPS * eps(t) * abs(v), cluster[j] == 0 ? 0.0 : BEFORE_MARGIN * abs(state.before[j]))
         coming = !iszero(v) && !isnan(v) && counts(stop, j, v > 0 ? 1 : -1) && state.near[j] * v <= 0
         # An element with ±2 went on through its surface, and one with ±1 that is not next turned back from it.
         onward = abs(cluster[j]) == 2 ? -sign(cluster[j]) : sign(cluster[j])
@@ -843,7 +900,8 @@ end
 True when the search from the time `t0` of the event of the element `previous` finds another
 event at that time in the record `state.key[]` (see `record_event!`), with its place in
 `state.place[]`: the first element
-that is next, reached its surface, and moves on through it. The transition of the event before
+that is next, reached its surface within `START_STEPS` floating-point steps of the time, and moves on through it, or else the
+one that reaches it first within `NEXT_STEPS`. The transition of the event before
 it can turn an element back, which then has no event, or move it to its surface again, which
 is one.
 
@@ -857,18 +915,23 @@ function next_at_once!(state, s::EventSolver, t0, previous::Int)
     record === nothing && (fill!(cluster, 0); return false)
     copyto!(cluster, record)
     g, rate = surface_motion(s.zero.zero, s.rhs, integrator, s.width)
-    band = surface_band(s.zero.zero, integrator, g)
+    band = surface_band(s.zero.zero, integrator, g, state.scale)
     side(j) = sign(cluster[j])
     distance(j) = side(j) * SciMLBase.value(g[j])
     motion(j) = side(j) * SciMLBase.value(rate[j])
-    reach(j) = START_STEPS * eps(start) * abs(motion(j))
+    reach(j, steps) = steps * eps(start) * abs(motion(j))
     for j in eachindex(cluster)
         # Loop invariant: the elements before `j` that are away from their surface have the number 0,
         # and those that a transition turned back to the side from which they came have ±1.
-        abs(distance(j)) <= max(band[j], reach(j)) || (cluster[j] = 0)
+        abs(distance(j)) <= max(band[j], reach(j, NEXT_STEPS), BEFORE_MARGIN * abs(state.before[j])) || (cluster[j] = 0)
         motion(j) > 0 && (cluster[j] = side(j))
     end
-    next = findfirst(j -> abs(cluster[j]) == 1 && motion(j) < 0 && distance(j) <= reach(j), eachindex(cluster))
+    comes(j, steps) = abs(cluster[j]) == 1 && motion(j) < 0 && distance(j) <= reach(j, steps)
+    next = findfirst(j -> comes(j, START_STEPS), eachindex(cluster))
+    if next === nothing
+        soon = filter(j -> comes(j, NEXT_STEPS), eachindex(cluster))
+        isempty(soon) || (next = argmin(j -> distance(j) / abs(motion(j)), soon))
+    end
     if next === nothing
         # The run finds the event of an element that still moves to its surface.
         foreach(j -> abs(cluster[j]) == 1 && motion(j) < 0 && (cluster[j] = 0), eachindex(cluster))
@@ -890,6 +953,12 @@ end
 
 "The number of times the tolerances of the solver within which an event function at the start of a run is on its surface (see `near_surface!`)."
 const NEAR_TOLERANCES = 100
+
+"""
+The number of times the value of an element before the transition of an event within which the element is on its
+surface at the start of the next search (see `EventSolver`). A transition can change that value by a factor.
+"""
+const BEFORE_MARGIN = 4
 
 """
     surface_motion(zero, rhs, integrator, k, u = integrator.u, t = integrator.t) -> (g, rate)
@@ -923,20 +992,20 @@ function later_rate(zero, rhs, integrator, k::Int)
 end
 
 """
-    surface_band(zero, integrator, g) -> band
+    surface_band(zero, integrator, g, scale) -> band
 
 Return, for each element of the event function with the values `g` at the state of
 `integrator`, `NEAR_TOLERANCES` times the change that the tolerances of the solver allow in
-the state.
+the state, where `scale` holds the magnitudes of the states for the relative tolerance.
 """
-function surface_band(zero, integrator, g)
+function surface_band(zero, integrator, g, scale)
     u, q, t = integrator.u, integrator.p, integrator.t
     tolerance(x, i) = x isa Number ? x : x[i]
     band = fill!(similar(g), 0)
     for i in eachindex(u)
         # Loop invariant: `band` sums the changes of the elements for the tolerances of the states before `i`.
         shifted = copy(u)
-        shifted[i] += tolerance(integrator.opts.abstol, i) + tolerance(integrator.opts.reltol, i) * abs(u[i])
+        shifted[i] += tolerance(integrator.opts.abstol, i) + tolerance(integrator.opts.reltol, i) * scale[i]
         out = similar(g)
         zero((out,), (shifted, q, (t,)))
         band .+= abs.(out .- g)
@@ -945,34 +1014,36 @@ function surface_band(zero, integrator, g)
 end
 
 """
-    near_surface!(near, zero, rhs, integrator, found; far = false) -> near
+    near_surface!(near, zero, rhs, integrator, found; far = false, before = nothing) -> near
 
 Set `near[j]` to the direction, +1 or -1, in which the flow moves the element `j` of the
 event function away from its surface, and to 0 for an element that is not on its surface.
 `zero` and `rhs` are the functions of `surface_motion`.
 
 An element that is zero is on its surface. The element of an event, for which `found(j)`
-holds, is on its surface when it is within the distance of `surface_band`: the arc integrator
+holds, is on its surface when it is within the distance of `surface_band`, or of `BEFORE_MARGIN` times its value
+`before[j]` before the transition of the event: the arc integrator
 that gives the state at the event and the search that found it differ by about the
 tolerances, so the next search can start on the near side of the surface. The change of sign of that element in the direction
 `near[j]` is then the same event. With `far`, such an element can also be on the side to
 which it moves.
 """
-function near_surface!(near::Vector{Int}, zero, rhs, integrator, found; far::Bool = false)
+function near_surface!(near::Vector{Int}, zero, rhs, integrator, found; far::Bool = false, before = nothing)
     fill!(near, 0)
     u, q, t = integrator.u, integrator.p, integrator.t
     T, k = promote_type(eltype(u), typeof(t)), length(near)
     value(v) = (out = similar(u, T, k); zero((out,), (v, q, (t,))); out)
     any(found, eachindex(near)) || any(x -> iszero(SciMLBase.value(x)), value(u)) || return near
     g, rate = surface_motion(zero, rhs, integrator, k)
-    band = any(found, eachindex(near)) ? surface_band(zero, integrator, g) : fill!(similar(g), 0)
+    band = any(found, eachindex(near)) ? surface_band(zero, integrator, g, abs.(u)) : fill!(similar(g), 0)
     # An element that is zero with a zero rate leaves its surface in the direction of its rate a little later.
     resting = any(j -> iszero(SciMLBase.value(g[j])) && iszero(SciMLBase.value(rate[j])), eachindex(near))
     later = resting ? later_rate(zero, rhs, integrator, k) : rate
     for j in eachindex(near)
         x, v = SciMLBase.value(g[j]), SciMLBase.value(rate[j])
         iszero(x) && iszero(v) && (v = SciMLBase.value(later[j]))
-        on_surface = iszero(x) || (found(j) && (far || x * v <= 0) && abs(x) <= band[j])
+        width = max(SciMLBase.value(band[j]), before === nothing ? 0.0 : BEFORE_MARGIN * abs(before[j]))
+        on_surface = iszero(x) || (found(j) && (far || x * v <= 0) && abs(x) <= width)
         on_surface && !iszero(v) && !isnan(v) && (near[j] = v > 0 ? 1 : -1)
     end
     near
@@ -3340,7 +3411,7 @@ The Julia function `(x0, p, lbx, ubx, lbg, ubg) -> (x, lam_x, lam_g)` that solve
 optimization problem of `functions` (see `CasADiCodegen.Codegen.optimization_functions`) with the
 SciML algorithm `alg`, for `sizes[1]` unknowns, `sizes[2]` parameters and `sizes[3]`
 constraints. The multipliers have the signs of CasADi (see `multipliers`). A problem with
-no constraint gives no `lam_g`.
+no constraint gives an empty `lam_g`.
 """
 struct OptimizationSolver{F,A,O}
     name::String
@@ -3529,7 +3600,7 @@ function (s::OptimizationSolver)(x0, p, lbx, ubx, lbg, ubg)
         gradient, g, J
     end
     lam_x, lam_g = multipliers_at(derivatives, x, lbx, ubx, lbg, ubg)
-    ng == 0 ? (x, lam_x) : (x, lam_x, lam_g)
+    x, lam_x, lam_g
 end
 
 G.writable(::OptimizationSolver) = true

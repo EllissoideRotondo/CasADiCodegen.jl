@@ -229,6 +229,20 @@ end
     @test_throws ArgumentError callback(sin, "shape", ((1, 2, 3),), (1,))
 end
 
+@testset "results of another number or length are refused by CasADi and by the code" begin
+    v = MX.sym("v", 3)
+    evaluated(result, sizes) = (c = callback(_ -> result, "c", (3,), sizes); CasadiFunction("f", [v], [c(v)]))
+    for (result, sizes, message) in (([2.0], (3,), "result 1 needs 3 elements, got 1"), ([1.0, 2.0], (3,), "result 1 needs 3 elements, got 2"),
+                                     (([1.0], [2.0]), (1,), "needs 1 result, got 2"))
+        f = evaluated(result, sizes)
+        @test_throws message f(casadi.DM(ones(3)))
+        @test_throws message build_function(f; expression = Val{false})[1](ones(3))
+    end
+    # A number is a result with one element.
+    f = evaluated(2.5, (1,))
+    @test Float64(f(casadi.DM(ones(3)))) == 2.5 && only(build_function(f; expression = Val{false})[1](ones(3))) == 2.5
+end
+
 @testset "arguments and results without elements keep their place" begin
     v, z = MX.sym("v", 2), MX.sym("z", 0)
     outer(v, z) = (Float64[], [2v[1] * v[2], v[2]])

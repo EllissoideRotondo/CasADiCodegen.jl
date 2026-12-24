@@ -522,9 +522,10 @@ the order of their computed times, and of the elements when those are equal.
 - `make_event(rhs!, zero!, n, m, k)`: gets the right side `rhs!(du, u, q, t)`
   and the event function `zero!((out,), (u, q, (t,)))` with `k` elements, for
   `n` states and `m` parameters. It returns the Julia function
-  `(z0, x0, p, t0, tf) -> (te, i)`, without `p` when the model has none, where
+  `(z0, x0, p, before, t0, tf) -> (te, i)`, without `p` when the model has none, where
   `i` is the place of the element that changed its sign. The second element of
-  `z0` is the place of the event at `t0`, or 0. When no event comes before `tf`, the function
+  `z0` is the place of the event at `t0`, or 0, and `before` holds the elements of
+  the event function at the state before the transition of that event. When no event comes before `tf`, the function
   throws, or with `exact = false` returns `(tf, 0)`. With `k > 1`, a third
   result is a whole number that names what the search keeps for the search that starts at
   this event, and `z0` has it as its third element.
@@ -591,11 +592,13 @@ function ode_event(name::AbstractString, dae, make_solver, make_event; adjoint::
     whole(i) = i - casadi.floor(i + Front.MX(0.5))
     residual = vertcat([exact && switching == 0 ? chosen : casadi.if_else(casadi.eq(place, Front.MX(0.0)), te - tf, chosen), (whole(z[i]) for i in 2:size(z, 1))...])
     # Inline, so that the calls of the integrator are at the top level of the graph of the user.
-    residual_function = Front.Function(derived_name(name, "_zero"), [z, x0, q..., t0, tf], [residual], Dict("always_inline" => true))
+    # The residual does not depend on `before`, which is for the search only.
+    before = Front.MX.sym("before", k)
+    residual_function = Front.Function(derived_name(name, "_zero"), [z, x0, q..., before, t0, tf], [residual], Dict("always_inline" => true))
     event_time = implicit_function(derived_name(name, "_time"), residual_function, find)
     jump = haskey(dae, "transition") ? Front.Function("transition", [x, p, t], [Front.densify(dae["transition"])]) : nothing
     state, start, times, places = x0, t0, Front.MX[], Front.MX[]
-    previous = fill(Front.MX(0.0), size(z, 1) - 1)
+    previous, before = fill(Front.MX(0.0), size(z, 1) - 1), Front.MX(zeros(k))
     sums = Front.MX[]
     function advance(to)
         result = arc(state, q..., start, to)
@@ -603,7 +606,7 @@ function ode_event(name::AbstractString, dae, make_solver, make_event; adjoint::
         state, start = has_quad ? result[1] : result, to
     end
     if switching > 0
-        parts = (; arc, event_time, jump, one_hot, x0, q, t0, tf, has_p, has_quad, k)
+        parts = (; arc, event_time, surface, jump, one_hot, x0, q, t0, tf, has_p, has_quad, k)
         outputs, names = switched_events(name, parts; events, terminal, exact, switching, switches, guard)
         return Front.Function(String(name), [x0, q..., t0, tf], outputs, has_p ? ["x0", "p", "t0", "tf"] : ["x0", "t0", "tf"], names,
                               Dict("always_inline" => true))
@@ -611,11 +614,12 @@ function ode_event(name::AbstractString, dae, make_solver, make_event; adjoint::
     for _ in 1:events
         # Loop invariant: `state` at the time `start` follows the events of `times`, each with its jump, and `places` holds their places.
         # The guess carries the results of the search that found the event at `start`, so that the search does not find it again.
-        found = event_time(vertcat([tf, previous...]), state, q..., start, tf)
+        found = event_time(vertcat([tf, previous...]), state, q..., before, start, tf)
         previous = [found[i] for i in 2:size(z, 1)]
         push!(times, found[1])
         push!(places, found[2])
         advance(times[end])
+        length(times) < events && (before = surface(state, has_p ? q[1] : Front.MX(0, 1), start))
         if (length(times) < events || !terminal) && jump !== nothing
             after = jump(state, has_p ? q[1] : Front.MX(0, 1), start)
             size(after, 2) > 1 && (after = Front.mtimes(after, one_hot(places[end])))

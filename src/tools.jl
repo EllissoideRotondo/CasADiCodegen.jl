@@ -53,7 +53,7 @@ const OPERATION_FUNCTIONS = Dict{Symbol,Function}(
 
 Find where the first NaN appears when the CasADi function `f` runs on numbers. Return the
 first instruction of the scalar code of `f` whose result is NaN while no operand is, or the
-first NaN among the arguments. Return `nothing` when there is no NaN.
+first NaN among the arguments. Without one, a constant NaN on which a result depends counts. Return `nothing` when there is no NaN.
 
 Give one argument per input: an array with the shape of the input, or the vector of its
 structural nonzeros. CasADi must be able to expand `f` to scalar code, so `f` cannot call a
@@ -93,8 +93,10 @@ function nan_trace(f, arguments...)
         Float64[argument[k] for k in nonzero_indices(sp)]
     end
     w = zeros(alg.nwork)
+    constants = zeros(Int, alg.nwork)
     for (k, ins) in enumerate(alg.instructions)
-        # Loop invariant: no instruction before `k` made a NaN from operands without one.
+        # Loop invariant: no instruction before `k` made a NaN from operands without one, so each NaN
+        # in `w` comes from a constant, and `constants` holds the instruction of that constant.
         op = ins.op
         if op === :OP_INPUT
             w[ins.out] = values[ins.a][ins.b]
@@ -102,9 +104,14 @@ function nan_trace(f, arguments...)
                                          text = "nonzero $(ins.b) of argument $(ins.a) ($(alg.names_in[ins.a]))")
         elseif op === :OP_CONST
             w[ins.out] = ins.constant
-        elseif op !== :OP_OUTPUT
+            constants[ins.out] = k
+        elseif op === :OP_OUTPUT
+            isnan(w[ins.a]) && return (instruction = constants[ins.a], operation = :OP_CONST, operands = (), result = NaN,
+                                       text = "a constant that reaches nonzero $(ins.b) of result $(ins.out) ($(alg.names_out[ins.out]))")
+        else
             operands = OPERATIONS[op].arity == 1 ? (w[ins.a],) : (w[ins.a], w[ins.b])
             result = Float64(OPERATION_FUNCTIONS[op](operands...))
+            constants[ins.out] = isnan(operands[1]) ? constants[ins.a] : length(operands) == 2 ? constants[ins.b] : 0
             w[ins.out] = result
             isnan(result) && !any(isnan, operands) &&
                 return (; instruction = k, operation = op, operands, result, text = string(OPERATIONS[op].build(global_ref, operands...)))

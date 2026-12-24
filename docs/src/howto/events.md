@@ -58,6 +58,12 @@ When an event function can come back to zero soon after an event, the integrator
 small step, so that it finds that event too. When the events follow each other too fast for
 its steps, for example when a rebound is lower than the tolerances, the call throws an error.
 
+A transition can leave the event function on the side from which it came, for example `x - 1`
+after a reset from `x = 1` to `x = 0.95`. The change must then be much larger than the error that
+the tolerances allow: the integrator takes a smaller change for the event that it found, and does
+not find the next one. With the default tolerances of the solver it can miss the event after a
+reset by 0.05, and with `1e-12` it finds the event after a reset by 0.01.
+
 ## Use several event functions
 
 Make `"zero"` a column of event functions, and `"transition"` one column for all of them

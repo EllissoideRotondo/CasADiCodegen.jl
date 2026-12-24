@@ -55,6 +55,7 @@ function assemble(values, shape)
     column(v) = length(v) == 1 ? v[1] : vcat(v...)
     length(shape) == 1 && return column(values)
     @requires length(shape) == 2 "casadi_function: an array of $(length(shape)) dimensions has no CasADi shape; use a vector or a matrix"
+    prod(shape) == 0 && return SX(shape...)
     columns = [column(values[(j-1)*shape[1]+1:j*shape[1]]) for j in 1:shape[2]]
     length(columns) == 1 ? columns[1] : hcat(columns...)
 end

@@ -96,7 +96,7 @@ switches (more than one) and their count `"ns"`. A missing event or switch has t
 `tf` and the place 0; the selection of each by a running count carries no derivative.
 """
 function switched_events(name::AbstractString, parts; events::Integer, terminal::Bool, exact::Bool, switching::Integer, switches::Integer, guard)
-    (; arc, event_time, jump, one_hot, x0, q, t0, tf, has_p, has_quad, k) = parts
+    (; arc, event_time, surface, jump, one_hot, x0, q, t0, tf, has_p, has_quad, k) = parts
     number(v) = Front.MX(Float64(v))
     nu = k - switching
     wanted = nu > 0 ? Int(events) : 0
@@ -104,6 +104,7 @@ function switched_events(name::AbstractString, parts; events::Integer, terminal:
     p_value = has_p ? q[1] : Front.MX(0, 1)
     state, start, sums = x0, t0, Front.MX[]
     users, switched, done, previous = number(0), number(0), number(0), fill(number(0), k > 1 ? 2 : 1)
+    before = Front.MX(zeros(k))                             # the event functions at `start`, before the transition
     user_time, user_place, user_hit = fill(number(0), wanted), fill(number(0), wanted), fill(number(0), wanted)
     switch_time, switch_place, switch_hit = fill(number(0), switches), fill(number(0), switches), fill(number(0), switches)
     for search in 1:searches
@@ -111,7 +112,7 @@ function switched_events(name::AbstractString, parts; events::Integer, terminal:
         # `users` and `switched` count the events of the user and the switches among them.
         horizon = terminal && wanted > 0 ? casadi.if_else(done, start, tf) : tf
         # The guess carries the results of the search that found the event at `start`, so that the search does not find it again.
-        found = event_time(vertcat([horizon, previous...]), state, q..., start, horizon)
+        found = event_time(vertcat([horizon, previous...]), state, q..., before, start, horizon)
         te, place = found[1], found[2]
         previous = [found[i] for i in 2:length(previous)+1]
         result = arc(state, q..., start, te)
@@ -131,6 +132,7 @@ function switched_events(name::AbstractString, parts; events::Integer, terminal:
             state = casadi.attachAssert(state, casadi.logic_not(is_switch), "integrator \"$name\": more than $switches switches before the final time; raise switches")
             break
         end
+        before = surface(state, p_value, te)
         if guard !== nothing
             value = guard[1](state, p_value, te, place)
             state = casadi.attachAssert(state, casadi.logic_or(casadi.logic_not(is_switch), value > 0), guard[2])

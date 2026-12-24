@@ -1,6 +1,7 @@
 # Ordinary differential equations integrated by a SciML solver inside CasADi
 # graphs and inside the generated code.
 include("ode_helpers.jl")
+using OrdinaryDiffEqRosenbrock: Rodas5P
 
 @testset "an integrator is a CasADi function" begin
     F = two_body_integrator(; specialize = SciMLBase.FullSpecialize)        # the default
@@ -617,6 +618,79 @@ end
     plain, first_order = call(meeting), call(ForwardDiff.Dual.(meeting, 1.0))
     @test ForwardDiff.value.(first_order) == plain
     @test ForwardDiff.value.(ForwardDiff.value.(call(ForwardDiff.Dual.(ForwardDiff.Dual.(meeting, 1.0), 1.0)))) == plain
+end
+
+# Regression: the search that starts at an event took the tolerances at the state there, which is almost zero, although the
+# state comes from large values and has their error. Events were then lost, or found twice.
+@testset "events of a state that was large" begin
+    s = SX.sym("s", 4)
+    flat = Dict("x" => s, "ode" => vcat(s[3], s[4], SX(0.0), SX(0.0)))
+    options = (; exact = false, terminal = false, abstol = 1e-12, reltol = 1e-12, specialize = SciMLBase.AutoSpecialize)
+    walls = Dict("zero" => vcat(s[1], s[2]), "transition" => hcat(vcat(s[1], s[2], -s[3], s[4]), vcat(s[1], s[2], s[3], -s[4])))
+    corner = integrator("far_corner", Vern9(), merge(flat, walls); events = 4, direction = -1, options...)
+    wall = integrator("far_wall", Vern9(), merge(flat, Dict("zero" => s[1], "transition" => vcat(s[1], s[2], -s[3], s[4]))); events = 4, options...)
+    for v in (-1.7, -0.9, -2.3, -3.1, -5.7), x in (7000.0, 9100.0)
+        start, tf = [x, 2x, v, 2v], -2x / v
+        xf, te, ie, ne = casadi_eval(corner, start, 0.0, tf)
+        @test ne == [2.0] && sort(ie[1:2]) == [1, 2] && closeto([xf, te[1:2]], [[x, 2x, -v, -2v], [-x / v, -x / v]], 1e-8)
+        xf, te, ne = casadi_eval(wall, start, 0.0, tf)
+        @test ne == [1.0] && closeto([xf, te[1:1]], [[x, -2x, -v, 2v], [-x / v]], 1e-8)
+    end
+end
+
+# Regression: the second of two events a few floating-point steps of the time apart was lost: before a power of two, where
+# the spacing of the numbers doubles, and for an element that is just before its surface at the first event.
+@testset "events a few floating-point steps apart" begin
+    x, t, p = SX.sym("x"), SX.sym("t"), SX.sym("p", 2)
+    options = (; exact = false, terminal = false, events = 3)
+    clock = integrator("clock", Vern9(), Dict("x" => x, "t" => t, "p" => p, "ode" => SX(0.0), "zero" => vcat(t - p[1], t - p[2]), "transition" => hcat(x + 1, x + 10));
+                       options..., TIGHT...)
+    for at in (0.25, 1.0, 4.0), steps in (1:12..., 20, 40, 100)
+        xf, te, ie, ne = casadi_eval(clock, 0.0, [at - steps * eps(at), at], 0.0, 5.0)
+        @test (xf, ne) == ([11.0], [2.0]) && sort(ie) == [0, 1, 2] && closeto([te], [[at, at, 5.0]], 1e-13)
+    end
+    s = SX.sym("s", 4)
+    corner = Dict("x" => s, "ode" => vcat(s[3], s[4], SX(0.0), SX(0.0)), "zero" => vcat(s[1], s[2]),
+                  "transition" => hcat(vcat(s[1], s[2], -s[3], s[4]), vcat(s[1], s[2], s[3], -s[4])))
+    F = integrator("default_corner", Vern9(), corner; options..., direction = -1, specialize = SciMLBase.AutoSpecialize)
+    start = [0.23014021397263926, 0.02937103730179126, -1.6497244484306601, -0.21054172791502884]
+    xf, _, ie, ne = casadi_eval(F, start, 0.5718592005067886, 0.5718592005067886 + 1.13950221456168976)
+    @test ne == [2.0] && sort(ie[1:2]) == [1, 2] && closeto([xf[3:4]], [-start[3:4]], 1e-12)
+end
+
+# Regression: the solver of a stiff model has no step for the arc between two events that are some floating-point steps apart.
+@testset "second derivatives between almost equal events of a stiff solver" begin
+    x = SX.sym("x", 3)
+    dae = Dict("x" => x, "ode" => vcat(x[2], -x[1], x[3] - x[1] - x[2]), "zero" => vcat(x[1], x[1] * (1 + x[3]^2)),
+               "transition" => hcat(vcat(x[1], 1.5 * x[2], x[3]), vcat(x[1], 2 * x[2], x[3])))
+    F = integrator("stiff", Rodas5P(), dae; events = 3, exact = false, terminal = false, mass = [1.0, 1.0, 0.0], abstol = 1e-10, reltol = 1e-10,
+                   specialize = SciMLBase.AutoSpecialize)
+    f = build_function(F; nonzeros = true, expression = Val{false})
+    last_state(y) = (res = [zeros(eltype(y), casadi.nnz_out(F, i)) for i in 0:casadi.n_out(F)-1]; f(res, ([y; y[1]], [0.0], [2.5])); res[1][1:2])
+    # A rotation to the time of the event, where the speed is multiplied by 3, and a rotation from there.
+    function exact(y)
+        te = atan(-y[1] / y[2])
+        speed = 3 * (-y[1] * sin(te) + y[2] * cos(te))
+        [speed * sin(2.5 - te), speed * cos(2.5 - te)]
+    end
+    second(g, y) = ForwardDiff.jacobian(v -> vec(ForwardDiff.jacobian(g, v)), y)
+    for y in ([1.2, -0.3], [1.7, -0.9], [1.1, -0.6], [1.5, -0.2], [1.9, -0.7], [1.3, -0.5])
+        @test closeto([second(last_state, y)], [second(exact, y)], 1e-5)
+    end
+end
+
+# Regression: a step of an implicit solver that carries second derivatives loses them to rounding when the run is short.
+@testset "second derivatives of a short run of a stiff solver" begin
+    x = SX.sym("x", 2)
+    F = integrator("short", Rodas5P(), Dict("x" => x, "ode" => vcat(x[2], -x[1])); abstol = 1e-10, reltol = 1e-10, specialize = SciMLBase.AutoSpecialize)
+    f = build_function(F; nonzeros = true, expression = Val{false})
+    last_state(y) = (res = [zeros(eltype(y), 2)]; f(res, (y[1:2], [y[3]], [y[3] + y[4]])); res[1])
+    exact(y) = [y[1] * cos(y[4]) + y[2] * sin(y[4]), y[2] * cos(y[4]) - y[1] * sin(y[4])]
+    second(g, y) = ForwardDiff.jacobian(v -> vec(ForwardDiff.jacobian(g, v)), y)
+    for length in (0.0, 1e-15, 1e-10, 1e-6, 1e-3, 1.0, -1e-10, -1.0)
+        y = [0.4, -2.0, 0.3, length]
+        @test closeto([second(last_state, y)], [second(exact, y)], 1e-7)
+    end
 end
 
 # With `adjoint`, a reverse derivative integrates the state and its multipliers

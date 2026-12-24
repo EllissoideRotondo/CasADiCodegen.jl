@@ -141,6 +141,26 @@ end
     @test vec(value(x[[true, false, true]])) == xv[[true, false, true]]
 end
 
+@testset "in-place broadcast into a block, $T" for T in (SX, MX)
+    v = T.sym("v", 4)
+    value(A) = Matrix(CasadiFunction("value", [v], [A])(casadi.DM([1.0, 2.0, 3.0, 4.0])))
+    A = T(casadi.DM(zeros(4)))
+    A[1:2] .= v[1:2]
+    A[2:3] .+= 10 .* v[3:4]
+    A[4] .= 7
+    @test value(A) == [1.0; 32.0; 40.0; 7.0;;]
+    B = T(casadi.DM(zeros(2, 3)))
+    B[1, :] .= v[1]
+    B[2, 2:3] .= [5.0, 6.0]
+    B[:, 1] .*= v[1:2] .+ 1
+    @test value(B) == [2.0 1.0 1.0; 0.0 5.0 6.0]
+    B[:, :] .= [1.0, 2.0]
+    @test value(B) == [1.0 1.0 1.0; 2.0 2.0 2.0]
+    B .= 3
+    @test value(B) == fill(3.0, 2, 3)
+    @test_throws DimensionMismatch A[1:3] .= v[1:2]
+end
+
 @testset "concatenation, zero, one, norm and init on symbols, $T" for T in (SX, MX)
     x, M = T.sym("x", 3), T.sym("M", 2, 3)
     xv, Mv = [0.5, -1.25, 2.0], [1.0 -2.0 0.5; 3.0 0.25 -1.0]
@@ -220,6 +240,13 @@ end
     c = SX.sym("c")
     shifted = CasADiCodegen.Function("shifted", [c], [sqrt(c - 2.5)])
     @test CasADiCodegen.nan_trace(shifted, 1.0).operands == (-1.5,) && CasADiCodegen.nan_trace(shifted, 3.0) === nothing
+    # A NaN that is a constant counts when a result depends on it, and not in a branch that is not selected.
+    c2 = SX.sym("c2")
+    constant = CasADiCodegen.nan_trace(CasADiCodegen.Function("constant", [c], [vcat(c, 2 * (c + SX(NaN)))]), 1.0)
+    @test constant.operation === :OP_CONST && constant.operands == () && isnan(constant.result)
+    branches = CasADiCodegen.Function("branches", [c, c2], [casadi.if_else(c > 0, c2, SX(NaN))])
+    @test CasADiCodegen.nan_trace(branches, 1.0, 2.0) === nothing
+    @test CasADiCodegen.nan_trace(branches, -1.0, 2.0).operation === :OP_CONST
     @test_throws ArgumentError CasADiCodegen.nan_trace(g, [1.0, 2.0, 3.0])
     @test_throws ArgumentError CasADiCodegen.nan_trace(f, [2.0, 3.0])
     # Functions with Julia functions in them: the histogram counts the calls, the trace needs scalar code.
