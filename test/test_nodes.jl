@@ -419,6 +419,14 @@ write_source(directory, name, text) = (path = joinpath(directory, name * ".c"); 
             @test cd(() -> native(rel)([zeros(1)], ([1.0],)), first_place) == [[3.0]]
             @test_throws "give `external` an absolute path" cd(() -> native(rel), second_place)
             @test_throws "the absolute path" cd(() -> native(rel), directory)
+            # The rule of Windows, which lists loaded libraries by absolute paths.
+            one, two = joinpath(first_place, "librel.so"), joinpath(second_place, "librel.so")
+            cd(first_place) do
+                @test K.is_only_loaded("./librel.so", [one, "libother.so"])
+                @test !K.is_only_loaded("./librel.so", [two])
+                @test !K.is_only_loaded("./librel.so", [one, two])
+                @test !K.is_only_loaded("./librel.so", String[])
+            end
         end
         @testset "a library with a configuration" begin
             source = write_source(directory, "cfg", """
@@ -436,7 +444,8 @@ write_source(directory, name, text) = (path = joinpath(directory, name * ".c"); 
                 foreach(library -> run(`$compiler -shared -fPIC $source -o $library`), (opened, copied))
                 cfg = casadi.external("cfg", opened, options)
                 @test native(cfg)([zeros(1)], ([1.0],)) == [[1000.0 + gain]]
-                text = replace(sprint(io -> generate_julia(cfg, io; module_name = :Cfg)), opened => copied)
+                text = replace(sprint(io -> generate_julia(cfg, io; module_name = :Cfg)), escape_string(opened) => escape_string(copied))
+                @test occursin(escape_string(copied), text)
                 code = Module()
                 Base.include_string(code, text)
                 @test Base.invokelatest(code.Cfg.cfg, [1.0]) == [1000.0 + gain]

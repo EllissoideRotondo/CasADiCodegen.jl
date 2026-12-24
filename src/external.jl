@@ -186,10 +186,17 @@ end
 
 "True when the relative path `path`, which a loaded library was opened with, names the file of that library in the current directory."
 function is_loaded(path::String)
-    Sys.iswindows() && return true
+    Sys.iswindows() && return is_only_loaded(path)      # Windows does not keep the text that a library was opened with
     handles = [Libdl.dlopen(p, Libdl.RTLD_LAZY | Libdl.RTLD_NOLOAD; throw_error = false) for p in (path, abspath(path))]
     foreach(h -> h === nothing || Libdl.dlclose(h), handles)
     handles[1] !== nothing && handles[1] == handles[2]
+end
+
+"True when the file `path` is one of the loaded `libraries`, given by absolute paths, and no other one has the same file name."
+function is_only_loaded(path::String, libraries = Libdl.dllist())
+    file(library) = lowercase(basename(library))
+    named = filter(library -> file(library) == file(path), libraries)
+    length(named) == 1 && ispath(only(named)) && samefile(only(named), path)
 end
 
 function external_call(f::casadi.Function)
