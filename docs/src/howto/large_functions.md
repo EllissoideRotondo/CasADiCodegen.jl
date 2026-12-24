@@ -68,6 +68,8 @@ deleted at any time.
   types compile at their first call.
 - The caller of `build_function` must call the functions with `Base.invokelatest`.
 - A Julia function in the graph must be a named function of a package.
+- The package holds the path of the compiled library of an external function, not the
+  library: keep the file at that path.
 - Structural zeros in an input or output require SparseArrays in the environment.
 
 ## Keep bounds checks off in tests

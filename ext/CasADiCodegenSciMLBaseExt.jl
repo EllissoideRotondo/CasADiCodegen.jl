@@ -15,6 +15,11 @@ the SciML algorithm `alg`. With `free`, the run is from zero to `q[end] - q[end-
 Each task keeps one solver state per number type and uses it again at each call, so later
 calls allocate little memory. The result is the state vector of that solver, which the
 next call in the same task overwrites.
+
+A solver chooses other steps for a number type that carries derivatives, so its values differ
+by about the tolerances. With `plain_values`, the values of such a call are those of the call
+with the plain numbers, which costs a second integration: the order of the events that follow
+an arc then depends on the values only (see `EventSolver`).
 """
 struct Solver{F,A,O}
     name::String
@@ -25,6 +30,7 @@ struct Solver{F,A,O}
     free::Bool
     specialize::DataType
     options::O
+    plain_values::Bool
 end
 
 span(s::Solver, q, ::Type{T}) where {T} = s.free ? (zero(T), T(q[end]) - T(q[end-1])) : (T(s.t0), T(s.tf))
@@ -93,6 +99,8 @@ function run!(state, s::Solver)
     x0 = state.sol.prob.u0
     t0, tf = span(s, state.p, typeof(state.t))
     t0 == tf && return copyto!(state.u, x0)
+    # An arc of no length between two events at the same time has the derivatives by its times.
+    iszero(SciMLBase.value(tf - t0)) && return copyto!(state.u, small_step(s.rhs, x0, state.p, t0, tf - t0))
     restart!(state, x0, s.options; t0, tf)
     SciMLBase.solve!(state)
     code = state.sol.retcode
@@ -100,7 +108,34 @@ function run!(state, s::Solver)
     state.u
 end
 
-(s::Solver)(x0, q) = integrate!(state(s, promote_type(eltype(x0), eltype(q)), x0, q), s, x0, q)
+"""
+    small_step(rhs, u, q, t, dt) -> later
+
+Return the state at the time `t + dt` from the state `u` at `t`, with one step of the classical
+Runge-Kutta method. It is for a `dt` that is zero, or almost zero, as a plain number and
+carries derivatives, such as a dual number: the derivatives are then exact to order four.
+"""
+function small_step(rhs, u, q, t, dt)
+    moved(flow, h) = CasADiCodegen.Codegen.consistent!(u .+ h .* flow, rhs, q, t + h)
+    rate(v, h) = (flow = similar(v); rhs(flow, v, q, t + h); flow)
+    k1 = rate(u .+ zero(dt), zero(dt))
+    k2 = rate(moved(k1, dt / 2), dt / 2)
+    k3 = rate(moved(k2, dt / 2), dt / 2)
+    k4 = rate(moved(k3, dt), dt)
+    moved((k1 .+ 2 .* k2 .+ 2 .* k3 .+ k4) ./ 6, dt)
+end
+
+function (s::Solver)(x0, q)
+    T = promote_type(eltype(x0), eltype(q))
+    u = integrate!(state(s, T, x0, q), s, x0, q)
+    s.plain_values && derivative_order(T) > 0 || return u
+    values = s(SciMLBase.value.(x0), SciMLBase.value.(q))
+    for _ in 1:2
+        # Loop invariant: `u` keeps its derivatives, and its values come nearer to `values`; the second sum removes the rounding of the first.
+        u .+= values .- SciMLBase.value.(u)
+    end
+    u
+end
 
 """
     GridSolver
@@ -217,7 +252,12 @@ With an event function, the function returns the state at the event, the quadrat
 and the event time `te` (a vector for `events > 1`); with several event functions, the
 index `ie` of the function of each event; with `exact = false`, the number `ne` of events,
 where a missing event has the time `tf` and the index 0. A zero at the initial time is not
-an event. See [Stop at an event](@ref events).
+an event. Event functions that change their sign at the same time are successive events at
+that time, and the transition of one comes before the next. They come in the order of the
+computed times, which have the error of the tolerances, and in the order of the elements when
+those are equal. Either order is thus possible, which changes the state after both only when
+their transitions give another result in the other order. Dual numbers through the generated
+code take the order of the call with plain numbers. See [Stop at an event](@ref events).
 
 # Keywords
 - `specialize = SciMLBase.FullSpecialize`: with `SciMLBase.AutoSpecialize` the solver is
@@ -243,9 +283,18 @@ an event. See [Stop at an event](@ref events).
   switching functions `S`; an upper bound on the switches per interval; and the switch
   times `ts`, indices `is` and count `ns` as further results. The derivatives then have
   the jump at each switch; see [Locate the switches exactly with `modes`](@ref).
-- `options...`: options of the solver, for example `abstol`, `reltol` and `maxiters`.
+- `options...`: options of the solver, for example `abstol`, `reltol` and `maxiters`. A
+  vector `abstol` or `reltol` has one element per state, then one per quadrature; the
+  derivatives of a state have its tolerance. It needs `adjoint = false` and no `modes`. A
+  `callback` acts after that of the event function, in each integration: the search for an
+  event, the state at the event and the derivatives, whose integration has the
+  sensitivities after the state in `u`. The derivatives are correct for a callback that
+  does not change `u`, that multiplies all of `u` by a constant, or that adds a constant to
+  a state. After another change of the state, such as its square, they are wrong with no
+  error; use `"transition"` for it.
 
-Throws an `ArgumentError` when the integrator is built for `modes` without `switches` or
+Throws an `ArgumentError` when the integrator is built for a vector tolerance of another
+length, or with `adjoint` or `modes`, for `modes` without `switches` or
 the reverse, for `switch_times` or `mass` with a vector of times, and with
 `nonsmooth = :error` for a switch on the state. A call throws when fewer than `events`
 events come with `exact = true`, when more switches come than `switches`, and when the
@@ -276,11 +325,13 @@ function CasADiCodegen.integrator(name::AbstractString, alg::SciMLBase.AbstractO
                            adjoint::Bool = false, mass::AbstractVector{<:Real} = Float64[], nonsmooth::Symbol = :warn,
                            modes::Union{Nothing,Pair} = nothing, switches::Union{Nothing,Integer} = nothing, switch_times::Bool = false, options...)
     check_modes(name, modes, switches, switch_times)
-    modes === nothing || return CasADiCodegen.Codegen.mode_integrator(name, dae, modes, free_solver(name, alg, specialize, options),
-        event_solver(name, alg, 0, 10, specialize, options, true); span = (t0, tf), switches, switch_times, adjoint, mass = Vector{Float64}(mass), nonsmooth)
+    @requires modes === nothing || !any(v -> v isa AbstractVector, tolerances(values(options))) "integrator \"$name\": abstol and reltol must be numbers with modes, not vectors"
+    modes === nothing || return CasADiCodegen.Codegen.mode_integrator(name, dae, modes, free_solver(name, alg, specialize, options, 0, event_count(dae, modes) > 1),
+        event_solver(name, alg, 0, 10, specialize, options, true, 0); span = (t0, tf), switches, switch_times, adjoint, mass = Vector{Float64}(mass), nonsmooth)
+    N = check_tolerances(name, dae, values(options), adjoint)
     # The adjoint equations run backward, on the solver with free times.
-    make_solver(rhs, n, m) = adjoint ? Solver(String(name), rhs, alg, NaN, NaN, true, specialize, values(options)) :
-                                       Solver(String(name), rhs, alg, Float64(t0), Float64(tf), false, specialize, values(options))
+    make_solver(rhs, n, m) = adjoint ? Solver(String(name), rhs, alg, NaN, NaN, true, specialize, values(options), false) :
+                                       Solver(String(name), rhs, alg, Float64(t0), Float64(tf), false, specialize, state_options(values(options), n, N), false)
     CasADiCodegen.Codegen.ode_integrator(name, dae, t0, tf, make_solver; adjoint, mass = Vector{Float64}(mass), nonsmooth)
 end
 
@@ -291,9 +342,11 @@ function CasADiCodegen.integrator(name::AbstractString, alg::SciMLBase.AbstractO
     @requires isempty(mass) "integrator \"$name\": mass is not supported with a vector of times"
     @requires !any(in(keys(options)), (:saveat, :tstops, :save_start, :save_end, :save_everystep, :save_idxs)) "integrator \"$name\": the times give saveat and tstops; do not pass saving options"
     check_modes(name, modes, switches, switch_times)
-    modes === nothing || return CasADiCodegen.Codegen.mode_integrator(name, dae, modes, free_solver(name, alg, specialize, options),
-        event_solver(name, alg, 0, 10, specialize, options, true); span = (t0, times), switches, switch_times, adjoint, nonsmooth)
-    make_solver(rhs, n, m, start, stops) = GridSolver(String(name), rhs, alg, start, stops, specialize, values(options))
+    @requires modes === nothing || !any(v -> v isa AbstractVector, tolerances(values(options))) "integrator \"$name\": abstol and reltol must be numbers with modes, not vectors"
+    modes === nothing || return CasADiCodegen.Codegen.mode_integrator(name, dae, modes, free_solver(name, alg, specialize, options, 0, event_count(dae, modes) > 1),
+        event_solver(name, alg, 0, 10, specialize, options, true, 0); span = (t0, times), switches, switch_times, adjoint, nonsmooth)
+    N = check_tolerances(name, dae, values(options), adjoint)
+    make_solver(rhs, n, m, start, stops) = GridSolver(String(name), rhs, alg, start, stops, specialize, state_options(values(options), n, N))
     CasADiCodegen.Codegen.ode_grid(name, dae, t0, times, make_solver; adjoint, nonsmooth)
 end
 
@@ -306,9 +359,11 @@ function CasADiCodegen.integrator(name::AbstractString, alg::SciMLBase.AbstractO
     @requires direction in (-1, 0, 1) "integrator \"$name\": the direction of the event must be -1, 0 or 1; got $direction"
     @requires interp_points >= 0 "integrator \"$name\": interp_points must not be negative; got $interp_points"
     check_modes(name, modes, switches, switch_times)
-    make_solver = free_solver(name, alg, specialize, options)
+    @requires modes === nothing || !any(v -> v isa AbstractVector, tolerances(values(options))) "integrator \"$name\": abstol and reltol must be numbers with modes, not vectors"
+    N = check_tolerances(name, dae, values(options), adjoint)
+    make_solver = free_solver(name, alg, specialize, options, N, event_count(dae, modes) > 1)
     @requires haskey(dae, "zero") || (events == 1 && terminal && exact) "integrator \"$name\": events, terminal and exact need an event function, \"zero\""
-    make_event = event_solver(name, alg, direction, interp_points, specialize, options, exact)
+    make_event = event_solver(name, alg, direction, interp_points, specialize, options, exact, N)
     modes === nothing || return CasADiCodegen.Codegen.mode_integrator(name, dae, modes, make_solver, make_event; switches, switch_times,
                                                                       events, terminal, exact, adjoint, mass = Vector{Float64}(mass), nonsmooth)
     haskey(dae, "zero") || return CasADiCodegen.Codegen.ode_integrator(name, dae, make_solver; adjoint, mass = Vector{Float64}(mass), nonsmooth)
@@ -318,19 +373,62 @@ end
 check_modes(name, modes, switches, switch_times) =
     @requires modes !== nothing || (switches === nothing && !switch_times) "integrator \"$name\": switches and switch_times need modes"
 
-"The `make_solver` of an integrator with free times (see `CasADiCodegen.Codegen.ode_integrator`)."
-free_solver(name, alg, specialize, options) = (rhs, n, m) -> Solver(String(name), rhs, alg, NaN, NaN, true, specialize, values(options))
+"The tolerances among the `options` of a solver."
+tolerances(options::NamedTuple) = (get(options, :abstol, nothing), get(options, :reltol, nothing))
+
+"""
+    check_tolerances(name, dae, options, adjoint) -> N
+
+Return the number `N` of states and quadratures of `dae`. Throws an `ArgumentError` for a
+tolerance in `options` that is a vector with a length other than `N`, or a vector with
+`adjoint`: the adjoint equations have states of other kinds, with no tolerance in the vector.
+"""
+function check_tolerances(name, dae, options::NamedTuple, adjoint::Bool)
+    N = size(dae["x"], 1) + (haskey(dae, "quad") ? size(dae["quad"], 1) : 0)
+    for tolerance in tolerances(options)
+        tolerance isa AbstractVector || continue
+        @requires !adjoint "integrator \"$name\": abstol and reltol must be numbers with adjoint = true, not vectors"
+        @requires length(tolerance) == N "integrator \"$name\": a vector abstol or reltol must have $N elements, one per state and then one per quadrature; got $(length(tolerance))"
+    end
+    N
+end
+
+"""
+    state_options(options, n, N) -> NamedTuple
+
+Return the `options` for a solver with `n` states, from those for the `N` states and
+quadratures of the model (see `check_tolerances`). A tolerance that is a vector is repeated
+for each column of sensitivities, which has `N` rows, and loses the elements of the
+quadratures for the search of an event, which integrates the states only.
+"""
+function state_options(options::NamedTuple, n::Integer, N::Integer)
+    any(v -> v isa AbstractVector, tolerances(options)) || return options
+    @requires n < N || n % N == 0 "a solver with $n states has no tolerances from a vector of $N elements"
+    fit(v) = v isa AbstractVector ? (n < N ? v[1:n] : repeat(v, n ÷ N)) : v
+    names = filter(in(keys(options)), (:abstol, :reltol))
+    merge(options, NamedTuple{names}(map(name -> fit(options[name]), names)))
+end
+
+"""
+The `make_solver` of an integrator with free times (see `CasADiCodegen.Codegen.ode_integrator`), for a
+model with `N` states and quadratures (see `state_options`). `plain_values` is that of `Solver`.
+"""
+free_solver(name, alg, specialize, options, N, plain_values::Bool) =
+    (rhs, n, m) -> Solver(String(name), rhs, alg, NaN, NaN, true, specialize, state_options(values(options), n, N), plain_values)
+
+"The number of event functions of the model `dae`, with the switching functions of its `modes`."
+event_count(dae, modes) = (haskey(dae, "zero") ? size(dae["zero"], 1) : 0) + (modes === nothing ? 0 : size(modes.second, 1))
 
 """
 The `make_event` of an integrator with an event function (see `CasADiCodegen.Codegen.ode_event`), whose
 sixth argument is the number of switches of a model with modes, which need a search that may find no event.
 """
-function event_solver(name, alg, direction, interp_points, specialize, options, exact)
+function event_solver(name, alg, direction, interp_points, specialize, options, exact, N)
     # Without full specialization the solver does not know the type of the event function,
     # so that it compiles once for all integrators with an event.
     crossing(zero) = specialize === SciMLBase.FullSpecialize ? Crossing(zero) : Crossing{Any}(zero)
     (rhs, zero, n, m, k, switching = 0) -> EventSolver(String(name), rhs, crossing(zero), alg, Int(direction), Int(interp_points), specialize,
-                                                       values(options), k, exact && switching == 0, Int(switching))
+                                                       state_options(values(options), n, N), k, exact && switching == 0, Int(switching))
 end
 
 """
@@ -361,9 +459,18 @@ solver stops before `tf` for another reason, such as `maxiters`.
 from positive to negative with -1. The last `switching` elements, the switches of a model
 with modes, change their sign from positive to negative only. The solver looks for the
 change at `interp_points` points of each step and at its end. `width` is the number of
-elements of `zero`. When two elements change their sign in one root search, the first one
-counts. Each task keeps one solver state per number type and per direction of time, as
-`Solver` does.
+elements of `zero`.
+
+With more than one element, the result is `(te, i, key)` and the guess has the `key` of the
+search that found the event at `t0`, or 0. When several elements change their sign at the
+same time, each of them is an event at that time: a search that starts at an event returns the
+next one of them at once, from the record that `key` names (see `record_event!`). The elements
+come in the order of their computed times, and in the order of their places when the computed
+times are equal. For a number type that carries derivatives, the search runs on the plain
+numbers, so that the order depends on the values only, and `event_derivatives` adds the
+derivatives.
+
+Each task keeps one solver state per number type and per direction of time, as `Solver` does.
 """
 struct EventSolver{F,Z,A,O}
     name::String
@@ -383,21 +490,77 @@ function (s::EventSolver)(guess, x0, rest...)
     q = length(rest) == 3 ? rest[1] : CasADiCodegen.Codegen.NO_PARAMETERS
     T = float(promote_type(eltype(guess), eltype(x0), eltype(q), eltype(rest[end-1]), eltype(rest[end])))
     t0, tf = T(rest[end-1][1]), T(rest[end][1])
-    if tf != t0
-        state = get!(task_local_storage(), tf < t0 ? (s, T, :backward) : (s, T)) do
-            u0, q0 = copyto!(Vector{T}(undef, length(x0)), x0), copyto!(Vector{T}(undef, length(q)), q)
-            make_state(s, CasADiCodegen.Codegen.consistent!(u0, s.rhs, q0, t0), q0, t0, tf)
-        end
-        integrator = state.integrator
-        copyto!(integrator.sol.prob.u0, x0)
-        copyto!(integrator.p, q)
-        CasADiCodegen.Codegen.consistent!(integrator.sol.prob.u0, s.rhs, integrator.p, t0)
+    if s.width > 1 && derivative_order(T) > 0
+        plain(v) = SciMLBase.value.(v)
+        found = s(plain(guess), plain(x0), plain(q), plain(rest[end-1]), plain(rest[end]))
+        te = iszero(found[2]) ? tf : event_derivatives(s, T, x0, q, t0, tf, found)
+        return StaticArrays.SVector{3,T}(te, found[2], found[3])
+    end
+    if SciMLBase.value(tf) != SciMLBase.value(t0)
+        state = search_state!(s, T, x0, q, t0, tf)
         # The second element of the guess is the place of the event at `t0`, or 0 when there is none.
         previous = something(findfirst(j -> abs(guess[2] - j) < 0.5, 1:s.width), 0)
-        run!(state, s, t0, tf, previous) && return StaticArrays.SVector{2,T}(event_time(state, s, T), T(state.place[]))
+        if s.width == 1
+            run!(state, s, t0, tf, previous) && return StaticArrays.SVector{2,T}(event_time(state, s, T), T(state.place[]))
+        else
+            state.key[] = previous > 0 ? Float64(guess[3]) : 0.0
+            key = search_key(T, state, t0, tf, previous)
+            run!(state, s, t0, tf, previous) &&
+                return StaticArrays.SVector{3,T}(state.integrator.t, T(state.place[]), T(record_event!(state, s, key)))
+        end
     end
     s.exact && error("integrator \"$(s.name)\": no event between the initial time $t0 and the final time $tf")
-    StaticArrays.SVector{2,T}(tf, zero(T))
+    s.width == 1 ? StaticArrays.SVector{2,T}(tf, zero(T)) : StaticArrays.SVector{3,T}(tf, zero(T), zero(T))
+end
+
+# The solver state of this task for the number type `T` and the direction of time, with the inputs of a search.
+function search_state!(s::EventSolver, ::Type{T}, x0, q, t0, tf) where {T}
+    state = get!(task_local_storage(), tf < t0 ? (s, T, :backward) : (s, T)) do
+        u0, q0 = copyto!(Vector{T}(undef, length(x0)), x0), copyto!(Vector{T}(undef, length(q)), q)
+        make_state(s, CasADiCodegen.Codegen.consistent!(u0, s.rhs, q0, t0), q0, t0, tf)
+    end
+    integrator = state.integrator
+    copyto!(integrator.sol.prob.u0, x0)
+    copyto!(integrator.p, q)
+    CasADiCodegen.Codegen.consistent!(integrator.sol.prob.u0, s.rhs, integrator.p, t0)
+    state
+end
+
+"""
+    search_key(T, state, t0, tf, previous) -> key
+
+Return the number that names the record of a search (see `record_event!`): a hash of all that
+the result of the search depends on. Two trajectories with an event at the same time then have
+records of their own, and a search gives the same number each time. The number is a positive
+integer that the number type `T` holds, at most 2^51, so that `floor(key + 0.5)` is exact.
+"""
+function search_key(::Type{T}, state, t0, tf, previous::Int) where {T}
+    integrator = state.integrator
+    bits = hash(integrator.sol.prob.u0, hash(integrator.p, hash((t0, tf, previous, state.key[]))))
+    Float64(T((bits >> 13) | 1))
+end
+
+"""
+    event_derivatives(s::EventSolver, T, x0, q, t0, tf, found) -> te
+
+Return the time `found[1]` of the event of the element `found[2]` with the derivatives of the
+number type `T`: those of the root of that element on the trajectory from `x0` at `t0`, which a
+run without a search for events integrates to that time (see `event_time`).
+"""
+function event_derivatives(s::EventSolver, ::Type{T}, x0, q, t0, tf, found) where {T}
+    state = search_state!(s, T, x0, q, t0, tf)
+    integrator, te = state.integrator, T(found[1])
+    state.start[], state.place[] = t0, Int(found[2])
+    # An event at the start of the run has the state there. Two equal times can carry different derivatives.
+    at_once = found[1] == SciMLBase.value(t0)
+    restart!(integrator, integrator.sol.prob.u0, s.options; t0, tf = at_once ? tf : te)
+    if !at_once
+        SciMLBase.solve!(integrator)
+        code = integrator.sol.retcode
+        SciMLBase.successful_retcode(code) && SciMLBase.value(integrator.t) == found[1] ||
+            error("integrator \"$(s.name)\": the integration to the event at the time $(found[1]) stopped at the time $(SciMLBase.value(integrator.t)) with the return code $code")
+    end
+    event_time(state, s, T)
 end
 
 """
@@ -405,15 +568,17 @@ end
 
 Return the time of the event that ended the run of `state`; `state.integrator.u` and
 `state.integrator.t` are then the state and the time of the event, and `state.place[]` the
-element of the event function that changed its sign. For `Float64` the result is the time
-of the solver.
+element of the event function that changed its sign. For a number type without derivatives the
+result is the time of the solver.
 
 The root search of the solver does not give exact derivatives for a number type that
 carries them, such as a dual number. For such a type, one Newton step on that element of
 the event function along the trajectory makes the derivatives those of the implicit
 function. The value does not change, because the element is zero there. Its slope comes
 from a finite difference, which is sufficient because it multiplies a residual that is
-almost zero.
+almost zero. A number type that carries derivatives to the order `k > 1`, such as nested
+dual numbers, takes `k` more of these steps, each with the state at the last time: every step
+multiplies the error of the higher derivatives by the relative error of the slope.
 """
 event_time(state, s::EventSolver, ::Type{Float64}) = state.integrator.t
 function event_time(state, s::EventSolver, ::Type{T}) where {T}
@@ -426,8 +591,20 @@ function event_time(state, s::EventSolver, ::Type{T}) where {T}
     # The rows of the algebraic states hold residuals, so those states follow from their equations at the later time.
     moved = CasADiCodegen.Codegen.consistent!(u .+ h .* flow, s.rhs, integrator.p, t + h)
     slope = (element(s, state, moved, t + h) - residual) / h
-    t - residual / slope
+    # The element is zero to the tolerances only at the start of the run, and where another run found the event.
+    offset = s.width > 1 || SciMLBase.value(t) == SciMLBase.value(state.start[]) ? SciMLBase.value(residual) : zero(Float64)
+    te = t - (residual - offset) / slope
+    order = derivative_order(T)
+    order > 1 || return te
+    for _ in 1:order
+        # Loop invariant: `te` is the root to the order one, and each step makes the higher derivatives more accurate.
+        te -= (element(s, state, small_step(s.rhs, u, integrator.p, t, te - t), te) - offset) / slope
+    end
+    te
 end
+
+"The order of the derivatives that the number type `T` carries: the number of its nested dual numbers, and 0 for a plain number."
+derivative_order(::Type{T}) where {T} = (V = SciMLBase.value(T); V === T ? 0 : 1 + derivative_order(V))
 
 """
     time_step(t) -> Float64
@@ -455,13 +632,14 @@ an event soon after `t0` (see `leave_surface!`).
 """
 function run!(state, s::EventSolver, t0, tf, previous::Int = 0)
     integrator, near = state.integrator, state.near
-    state.start[] = t0
+    state.start[], state.place[] = t0, 0
     restart!(integrator, integrator.sol.prob.u0, s.options; t0, tf)
+    s.width > 1 && next_at_once!(state, s, t0, previous) && return true
     # An element that leaves its surface can come back at once, and that second change of its sign is an event.
     returns(j) = j > s.width - s.switching ? near[j] == 1 : near[j] != 0 && s.direction != near[j]
     near_surface!(near, s.zero.zero, s.rhs, integrator, j -> true; far = true)
     any(returns, eachindex(near)) && returns_soon(s.zero.zero, s.rhs, integrator, s.width, returns) && short_step!(integrator, integrator.dt)
-    near_surface!(near, s.zero.zero, s.rhs, integrator, j -> j == previous && j <= s.width - s.switching)
+    near_surface!(near, s.zero.zero, s.rhs, integrator, j -> (j == previous || state.cluster[j] != 0) && j <= s.width - s.switching)
     # The return code after a step is `Success` when the run can continue.
     continues() = integrator.sol.retcode in (SciMLBase.ReturnCode.Default, SciMLBase.ReturnCode.Success)
     while any(!iszero, near) && continues() && integrator.tdir * integrator.t < integrator.tdir * tf
@@ -470,31 +648,45 @@ function run!(state, s::EventSolver, t0, tf, previous::Int = 0)
     end
     continues() && SciMLBase.solve!(integrator)
     code = integrator.sol.retcode
-    code == SciMLBase.ReturnCode.Terminated && return true
+    code == SciMLBase.ReturnCode.Terminated && state.place[] > 0 && return true
+    code == SciMLBase.ReturnCode.Terminated && error("integrator \"$(s.name)\": a callback of the options stopped the search for an event at the time $(integrator.t)")
     code == SciMLBase.ReturnCode.Success && return false
     error("integrator \"$(s.name)\": the search for an event stopped at the time $(integrator.t) with the return code $code")
 end
 
 """
-    Stop(place, start, direction, switches, near)
+    Stop(place, start, direction, switches, near, crossed, before, after, zero, rhs)
 
 The affect of the callback of an `EventSolver`: it ends the run at the first element whose
 change of sign has the `direction` (0 for any), and keeps the place of that element in
 `place[]`. The elements from the place `switches` on change their sign from positive to
 negative only. With one element, `Crossed` calls it with the direction of the change.
+`crossed[j]` is the direction of the change of element `j` when it is an event at this time,
+and 0 otherwise; more than one element can have one (see `record_event!`). The root search
+reports the elements with the first computed time only, and the next step starts too late for
+an element that is past its surface already, so the affect finds the others itself (see
+`unreported`). `before` and `after` are memory for the elements of the event function `zero`.
 
 A change of sign within `START_STEPS` floating-point steps of the time `start[]` of the run
 is not an event: the run starts on the surface of an event or a switch found before it. The
 first change of sign of element `j` in the direction `near[j]`, set by `near_surface!`, is
 not an event either: it is the event at the start of the run, found again.
 """
-struct Stop{T}
+struct Stop{T,Z,F}
     place::Base.RefValue{Int}
     start::Base.RefValue{T}
     direction::Int
     switches::Int
     near::Vector{Int}
+    crossed::Vector{Int}
+    before::Vector{T}
+    after::Vector{T}
+    zero::Z
+    rhs::F
 end
+
+"True when the change of sign `crossing` (+1 or -1) of element `j` is an event (see `Stop`)."
+counts(a::Stop, j, crossing) = j >= a.switches ? crossing == -1 : a.direction == 0 || crossing == a.direction
 
 "The number of floating-point steps of the time after the start of a run in which a change of sign is not an event (see `Stop`)."
 const START_STEPS = 8
@@ -502,11 +694,40 @@ const START_STEPS = 8
 "True when the time of `integrator` is within `START_STEPS` floating-point steps of the start of the run."
 at_start(a::Stop, integrator) = abs(integrator.t - a.start[]) <= START_STEPS * eps(max(abs(integrator.t), abs(a.start[])))
 
+"""
+    unreported(a::Stop, integrator, j) -> direction
+
+Return the direction in which element `j` changed its sign from the start of the last step to
+the state of `integrator`, or 0: `a.before` and `a.after` hold the elements at both. An element
+that is zero at the end changed its sign when it moves on to the other side.
+"""
+function unreported(a::Stop, integrator, j)
+    from, to = sign(SciMLBase.value(a.before[j])), SciMLBase.value(a.after[j])
+    if iszero(to) && !iszero(from)
+        _, rate = surface_motion(a.zero.zero, a.rhs, integrator, length(a.near))
+        iszero(SciMLBase.value(rate[j])) && (rate = later_rate(a.zero.zero, a.rhs, integrator, length(a.near)))
+        to = SciMLBase.value(rate[j])
+    end
+    from * to < 0 ? -Int(from) : 0
+end
+
 function (a::Stop)(integrator, crossings)
     # `crossings[i]` is -1 when element `i` changes its sign from positive to negative, +1 for the opposite change, and 0 otherwise.
-    i = findfirst(j -> (c = crossings[j]; c != 0 && c != a.near[j] && (j >= a.switches ? c == -1 : a.direction == 0 || c == a.direction)), eachindex(crossings))
-    # The first change of sign of an element that starts on its surface is that zero at the start.
-    foreach(j -> crossings[j] != 0 && (a.near[j] = 0), eachindex(crossings))
+    several = length(crossings) > 1
+    if several
+        a.zero(a.before, integrator.uprev, integrator.tprev, integrator)
+        a.zero(a.after, integrator.u, integrator.t, integrator)
+    end
+    for j in eachindex(a.crossed)
+        # Loop invariant: the elements of `a.crossed` before `j` hold their events at this time, and each of
+        # those elements that changed its sign has `a.near` 0: the first change of sign of an element that
+        # starts on its surface is that zero at the start.
+        c = Int(crossings[j])
+        c == 0 && several && (c = unreported(a, integrator, j))
+        a.crossed[j] = c != 0 && c != a.near[j] && counts(a, j, c) ? c : 0
+        c != 0 && (a.near[j] = 0)
+    end
+    i = findfirst(!iszero, a.crossed)
     # A change in the other direction, or at the start, leaves the state and its derivative as they are.
     if i === nothing || at_start(a, integrator)
         # The element can come back through zero at once.
@@ -517,8 +738,14 @@ function (a::Stop)(integrator, crossings)
     SciMLBase.terminate!(integrator)
 end
 
+# As with `Crossing`, the solver knows the type of the right side in the callback with full specialization only.
+known_type(rhs, ::Type) = Any
+known_type(rhs, ::Type{SciMLBase.FullSpecialize}) = typeof(rhs)
+
 function make_state(s::EventSolver, ::Type{S}, u0::Vector, q0::Vector, t0, tf) where {S}
-    stop = Stop(Ref(0), Ref(t0), s.direction, s.width - s.switching + 1, zeros(Int, s.width))
+    T = promote_type(eltype(u0), typeof(t0))
+    stop = Stop{typeof(t0),typeof(s.zero),known_type(s.rhs, S)}(Ref(0), Ref(t0), s.direction, s.width - s.switching + 1, zeros(Int, s.width), zeros(Int, s.width),
+                                                              zeros(T, s.width), zeros(T, s.width), s.zero, s.rhs)
     direction = s.switching > 0 ? -1 : s.direction             # one element: the switch of a model with modes, or an event function
     # The state of an event is just past the root, so that a switch, whose flip moves its element
     # away from zero, is not found again; for an event function, `near_surface!` covers the case
@@ -529,13 +756,134 @@ function make_state(s::EventSolver, ::Type{S}, u0::Vector, q0::Vector, t0, tf) w
                                      save_positions = (false, false), s.interp_points, rootfind) :
         SciMLBase.VectorContinuousCallback(s.zero, stop, s.width; save_positions = (false, false), s.interp_points, rootfind)
     problem = SciMLBase.ODEProblem{true,S}(problem_function(s.rhs, S), u0, (t0, tf), q0)
-    integrator = SciMLBase.init(problem, s.alg; callback, save_everystep = false, save_start = false, save_end = false, PREPARED..., s.options...)
-    (; integrator, place = stop.place, start = stop.start, near = stop.near)
+    # With several elements, a number type that carries derivatives integrates to an event that is known (see `event_derivatives`).
+    options = s.width > 1 && derivative_order(T) > 0 ? s.options : with_callback(callback, s.options)
+    integrator = SciMLBase.init(problem, s.alg; save_everystep = false, save_start = false, save_end = false, PREPARED..., options...)
+    (; integrator, stop, place = stop.place, start = stop.start, near = stop.near, key = Ref(0.0),
+       cluster = zeros(Int, s.width), clusters = Dict{Float64,Vector{Int}}(), keys = Float64[], oldest = Ref(1))
+end
+
+"The `options` of a solver with the `callback` of an event, which comes before a callback that the options hold."
+with_callback(callback, options::NamedTuple) =
+    haskey(options, :callback) ? merge(options, (; callback = SciMLBase.CallbackSet(callback, options.callback))) : merge(options, (; callback))
+
+"The most records that a solver state keeps of elements that change their sign at the same time (see `record_event!`)."
+const MOST_CLUSTERS = 1024
+
+"""
+    record_event!(state, s::EventSolver, key) -> key
+
+Record in `state.clusters`, with the key `key` of the search, the elements of the event function
+that change their sign at the time of the event that `state` found, for the search that starts
+at this event (see `next_at_once!`). When there is no other element, return 0 and keep no
+record. A new record replaces the oldest one when there are `MOST_CLUSTERS`.
+
+The record has a number for each element, and its sign is the side of the surface from which
+the element comes: ±2 for an element whose event was returned, ±1 for one whose event is
+next, and 0 for one that is away from its surface. An event is next for an element that
+changed its sign in the last step before the event, because the search returns one element
+only, and its times have an error. It is also next for an element so near to its surface that
+the search that starts here can begin on the other side: the state there comes from another
+integration, and differs by about the tolerances (see `surface_band`).
+
+A number from the start of the run stays only while the element is in the same passage of its
+surface: it moves in the same direction, and moved less than the width of the band since then.
+An element that came back has another event.
+"""
+function record_event!(state, s::EventSolver, key::Float64)
+    (; integrator, stop, cluster) = state
+    t, place = Float64(SciMLBase.value(integrator.t)), state.place[]
+    elapsed = abs(t - Float64(SciMLBase.value(state.start[])))
+    g, rate = surface_motion(s.zero.zero, s.rhs, integrator, s.width)
+    band = surface_band(s.zero.zero, integrator, g)
+    before = similar(g)                                   # the elements at the start of the last step
+    s.zero(before, integrator.uprev, integrator.tprev, integrator)
+    for j in eachindex(cluster)
+        # Loop invariant: the elements of `cluster` before `j` have the numbers of the record, and the others those of the start of the run.
+        x, v = SciMLBase.value(g[j]), SciMLBase.value(rate[j])
+        near = max(band[j], START_STEPS * eps(t) * abs(v))
+        coming = !iszero(v) && !isnan(v) && counts(stop, j, v > 0 ? 1 : -1) && state.near[j] * v <= 0
+        # An element with ±2 went on through its surface, and one with ±1 that is not next turned back from it.
+        onward = abs(cluster[j]) == 2 ? -sign(cluster[j]) : sign(cluster[j])
+        same = cluster[j] != 0 && (elapsed == 0 || (onward * v > 0 && elapsed * abs(v) <= near))
+        cluster[j] = if j == place
+            -2 * stop.crossed[j]
+        elseif stop.crossed[j] != 0
+            -stop.crossed[j]
+        elseif abs(x) > near
+            0
+        elseif same
+            cluster[j]
+        elseif coming && (x * v < 0 || SciMLBase.value(before[j]) * v < 0)
+            v > 0 ? -1 : 1
+        else
+            0
+        end
+    end
+    any(j -> j != place && cluster[j] != 0, eachindex(cluster)) || return 0.0
+    if haskey(state.clusters, key)
+        copyto!(state.clusters[key], cluster)
+    else
+        # `keys` holds the keys of `clusters`; when it is full, the oldest is at the place `oldest[]`.
+        if length(state.keys) < MOST_CLUSTERS
+            push!(state.keys, key)
+        else
+            delete!(state.clusters, state.keys[state.oldest[]])
+            state.keys[state.oldest[]] = key
+            state.oldest[] = mod1(state.oldest[] + 1, MOST_CLUSTERS)
+        end
+        state.clusters[key] = copy(cluster)
+    end
+    key
+end
+
+"""
+    next_at_once!(state, s::EventSolver, t0, previous) -> Bool
+
+True when the search from the time `t0` of the event of the element `previous` finds another
+event at that time in the record `state.key[]` (see `record_event!`), with its place in
+`state.place[]`: the first element
+that is next, reached its surface, and moves on through it. The transition of the event before
+it can turn an element back, which then has no event, or move it to its surface again, which
+is one.
+
+`state.cluster` becomes the record of the elements that are on their surface at `t0`, whose
+change of sign at the start of the run is not an event (see `near_surface!`).
+"""
+function next_at_once!(state, s::EventSolver, t0, previous::Int)
+    (; integrator, stop, cluster) = state
+    start = Float64(SciMLBase.value(t0))
+    record = previous == 0 || iszero(state.key[]) ? nothing : get(state.clusters, state.key[], nothing)
+    record === nothing && (fill!(cluster, 0); return false)
+    copyto!(cluster, record)
+    g, rate = surface_motion(s.zero.zero, s.rhs, integrator, s.width)
+    band = surface_band(s.zero.zero, integrator, g)
+    side(j) = sign(cluster[j])
+    distance(j) = side(j) * SciMLBase.value(g[j])
+    motion(j) = side(j) * SciMLBase.value(rate[j])
+    reach(j) = START_STEPS * eps(start) * abs(motion(j))
+    for j in eachindex(cluster)
+        # Loop invariant: the elements before `j` that are away from their surface have the number 0,
+        # and those that a transition turned back to the side from which they came have ±1.
+        abs(distance(j)) <= max(band[j], reach(j)) || (cluster[j] = 0)
+        motion(j) > 0 && (cluster[j] = side(j))
+    end
+    next = findfirst(j -> abs(cluster[j]) == 1 && motion(j) < 0 && distance(j) <= reach(j), eachindex(cluster))
+    if next === nothing
+        # The run finds the event of an element that still moves to its surface.
+        foreach(j -> abs(cluster[j]) == 1 && motion(j) < 0 && (cluster[j] = 0), eachindex(cluster))
+        return false
+    end
+    fill!(state.near, 0)
+    fill!(stop.crossed, 0)
+    stop.crossed[next] = -side(next)
+    state.place[] = next
+    true
 end
 
 "The affect of a `ContinuousCallback` for the change of sign `crossing` of its one element: +1 from negative to positive, -1 for the opposite."
-struct Crossed{T}
-    stop::Stop{T}
+struct Crossed{S<:Stop}
+    stop::S
     crossing::Int
 end
 (a::Crossed)(integrator) = a.stop(integrator, (a.crossing,))
@@ -561,6 +909,42 @@ function surface_motion(zero, rhs, integrator, k::Int, u = integrator.u, t = int
 end
 
 """
+    later_rate(zero, rhs, integrator, k) -> rate
+
+Return the rates of `surface_motion` a finite-difference step after the state of `integrator`.
+For an element with a zero rate, their sign is that of its second derivative.
+"""
+function later_rate(zero, rhs, integrator, k::Int)
+    u, q, t = integrator.u, integrator.p, integrator.t
+    h = integrator.tdir * time_step(t)
+    flow = similar(u)
+    rhs(flow, u, q, t)
+    surface_motion(zero, rhs, integrator, k, CasADiCodegen.Codegen.consistent!(u .+ h .* flow, rhs, q, t + h), t + h)[2]
+end
+
+"""
+    surface_band(zero, integrator, g) -> band
+
+Return, for each element of the event function with the values `g` at the state of
+`integrator`, `NEAR_TOLERANCES` times the change that the tolerances of the solver allow in
+the state.
+"""
+function surface_band(zero, integrator, g)
+    u, q, t = integrator.u, integrator.p, integrator.t
+    tolerance(x, i) = x isa Number ? x : x[i]
+    band = fill!(similar(g), 0)
+    for i in eachindex(u)
+        # Loop invariant: `band` sums the changes of the elements for the tolerances of the states before `i`.
+        shifted = copy(u)
+        shifted[i] += tolerance(integrator.opts.abstol, i) + tolerance(integrator.opts.reltol, i) * abs(u[i])
+        out = similar(g)
+        zero((out,), (shifted, q, (t,)))
+        band .+= abs.(out .- g)
+    end
+    band .*= NEAR_TOLERANCES
+end
+
+"""
     near_surface!(near, zero, rhs, integrator, found; far = false) -> near
 
 Set `near[j]` to the direction, +1 or -1, in which the flow moves the element `j` of the
@@ -568,10 +952,9 @@ event function away from its surface, and to 0 for an element that is not on its
 `zero` and `rhs` are the functions of `surface_motion`.
 
 An element that is zero is on its surface. The element of an event, for which `found(j)`
-holds, is on its surface when it is within `NEAR_TOLERANCES` times the change that the
-tolerances of the solver allow in the state: the arc integrator that gives the state at the
-event and the search that found it differ by about the tolerances, so the next search can
-start on the near side of the surface. The change of sign of that element in the direction
+holds, is on its surface when it is within the distance of `surface_band`: the arc integrator
+that gives the state at the event and the search that found it differ by about the
+tolerances, so the next search can start on the near side of the surface. The change of sign of that element in the direction
 `near[j]` is then the same event. With `far`, such an element can also be on the side to
 which it moves.
 """
@@ -582,19 +965,14 @@ function near_surface!(near::Vector{Int}, zero, rhs, integrator, found; far::Boo
     value(v) = (out = similar(u, T, k); zero((out,), (v, q, (t,))); out)
     any(found, eachindex(near)) || any(x -> iszero(SciMLBase.value(x)), value(u)) || return near
     g, rate = surface_motion(zero, rhs, integrator, k)
-    tolerance(x, i) = x isa Number ? x : x[i]
-    band = fill!(similar(g), 0)
-    if any(found, eachindex(near))
-        for i in eachindex(u)
-            # Loop invariant: `band` sums the changes of the elements for the tolerances of the states before `i`.
-            shifted = copy(u)
-            shifted[i] += tolerance(integrator.opts.abstol, i) + tolerance(integrator.opts.reltol, i) * abs(u[i])
-            band .+= abs.(value(shifted) .- g)
-        end
-    end
+    band = any(found, eachindex(near)) ? surface_band(zero, integrator, g) : fill!(similar(g), 0)
+    # An element that is zero with a zero rate leaves its surface in the direction of its rate a little later.
+    resting = any(j -> iszero(SciMLBase.value(g[j])) && iszero(SciMLBase.value(rate[j])), eachindex(near))
+    later = resting ? later_rate(zero, rhs, integrator, k) : rate
     for j in eachindex(near)
         x, v = SciMLBase.value(g[j]), SciMLBase.value(rate[j])
-        on_surface = iszero(x) || (found(j) && (far || x * v <= 0) && abs(x) <= NEAR_TOLERANCES * band[j])
+        iszero(x) && iszero(v) && (v = SciMLBase.value(later[j]))
+        on_surface = iszero(x) || (found(j) && (far || x * v <= 0) && abs(x) <= band[j])
         on_surface && !iszero(v) && !isnan(v) && (near[j] = v > 0 ? 1 : -1)
     end
     near
@@ -827,7 +1205,7 @@ function make_state(s::EventIntegration, ::Type{S}, u0::Vector{Float64}, q0::Vec
     count, near = Ref(0), zeros(Int, s.sizes[4])
     callback = event_callback(s.name, s.rhs, s.zero, s.jump, near, count, s.sizes[5])
     problem = SciMLBase.ODEProblem{true,S}(problem_function(s.rhs, S), u0, (s.t0, final_time(s)), q0)
-    integrator = SciMLBase.init(problem, s.alg; callback, save_everystep = false, save_start = false, save_end = false, PREPARED..., s.options...)
+    integrator = SciMLBase.init(problem, s.alg; save_everystep = false, save_start = false, save_end = false, PREPARED..., with_callback(callback, s.options)...)
     (; integrator, count, near, path = zeros(s.sizes[1] * length(s.times)))
 end
 
@@ -944,7 +1322,7 @@ extension(writer) = (G.module_path(writer, SciMLBase); :(Base.get_extension($(G.
 parts(writer, values...) = map(value -> G.value_source(writer, value), values)
 
 G.object_source(writer::G.SourceWriter, s::Solver) = :($(extension(writer)).Solver(
-    $(parts(writer, s.name, s.rhs, s.alg, s.t0, s.tf, s.free, s.specialize, s.options)...)))
+    $(parts(writer, s.name, s.rhs, s.alg, s.t0, s.tf, s.free, s.specialize, s.options, s.plain_values)...)))
 G.object_source(writer::G.SourceWriter, s::GridSolver) = :($(extension(writer)).GridSolver(
     $(parts(writer, s.name, s.rhs, s.alg, s.t0, s.times, s.specialize, s.options)...)))
 G.object_source(writer::G.SourceWriter, s::EventSolver) = :($(extension(writer)).EventSolver(
@@ -2706,7 +3084,9 @@ For a `conic` solver, the parameters `p` are the nonzeros of `h`, then `g`, then
 nonzeros of `a`, and the constraints `g` of the bounds are the rows of `a`.
 
 The bounds have CasADi's names and default values: no bound on the unknowns, and none on
-the constraints. The other `options` go to the problem. The unknowns must be a
+the constraints. The option `discrete` of `S` gives the integer unknowns, as the keyword
+`int` of the problem; an `int` among the `options` replaces it. A SciML solver for real
+unknowns, such as Ipopt, can ignore `int`. The other `options` go to the problem. The unknowns must be a
 column vector, and the vectors must have the sizes of `S`.
 
 # Examples
@@ -2734,9 +3114,28 @@ function SciMLBase.OptimizationProblem(S::CasADiCodegen.Function, x0::AbstractVe
     limit(bound, value) = !constrained ? nothing : bound === nothing ? fill(value, model.ng) : float(collect(bound))
     # A SciML problem takes both bounds of the unknowns or none.
     bounded = lbx !== nothing || ubx !== nothing
+    discrete = G.discrete_unknowns(S)
+    @ensures isempty(discrete) || length(discrete) == model.nx "$label: the option discrete must have one element per unknown"
     side(bound, value) = !bounded ? nothing : bound === nothing ? fill(value, model.nx) : float(collect(bound))
     SciMLBase.OptimizationProblem(f, float(collect(x0)), float(collect(p)); lb = side(lbx, -Inf), ub = side(ubx, Inf),
-                                  lcons = limit(lbg, -Inf), ucons = limit(ubg, Inf), options...)
+                                  lcons = limit(lbg, -Inf), ucons = limit(ubg, Inf), int = any(discrete) ? discrete : nothing, options...)
+end
+
+"""
+    integer_unknowns(opti) -> Vector{Bool}
+
+Return, for each element of `casadi.x(opti)`, whether `casadi.set_domain` made its variable an
+integer. Throws an `ArgumentError` for a domain that is neither `"real"` nor `"integer"`.
+"""
+function integer_unknowns(opti::casadi.Opti)
+    x, advanced = casadi.x(opti), casadi.advanced(opti)
+    variables = casadi.symvar(x)
+    domains = [casadi.get_meta(advanced, variable).domain for variable in variables]
+    @requires issubset(domains, (casadi.OPTI_DOMAIN_REAL, casadi.OPTI_DOMAIN_INTEGER)) "Opti: a variable has a domain with no form in a SciML problem"
+    any(==(casadi.OPTI_DOMAIN_INTEGER), domains) || return fill(false, casadi.nx(opti))
+    # The function gives each element the domain of its variable, for any order of the variables.
+    flags = [fill(Float64(domain == casadi.OPTI_DOMAIN_INTEGER), size(variable)) for (variable, domain) in zip(variables, domains)]
+    Vector{Bool}(vec(Matrix(CasADiCodegen.DM(CasADiCodegen.Function("opti_integer", variables, [x])(flags...)))))
 end
 
 """
@@ -2754,6 +3153,9 @@ with generated code for the objective, the constraints and their derivatives.
   `opti` keeps a bound on a variable as a constraint, so the problem has no `lb` and
   `ub`. A bound that depends on a parameter has the value of this call; a later change
   of the parameters in the problem does not change it.
+- The unknowns with the domain `"integer"` of `casadi.set_domain` are the integer unknowns, as
+  the keyword `int` of the problem. An `int` among the `options` replaces them. A SciML
+  solver for real unknowns, such as Ipopt, can ignore `int`.
 
 The keywords from `hess` to `cache` mean what they mean for
 [`OptimizationFunction`](@ref SciMLBase.OptimizationFunction(::CasADiCodegen.Function, ::Union{Nothing,CasADiCodegen.Function})).
@@ -2794,7 +3196,9 @@ function SciMLBase.OptimizationProblem(opti::casadi.Opti; hess::Bool = true, spa
     f = SciMLBase.OptimizationFunction(objective, constraints; hess, sparse, lag_h, chunk_size, split_above, optlevel, expand, cache)
     lcons, ucons = constrained ? (numbers(casadi.lbg(opti), given), numbers(casadi.ubg(opti), given)) : (nothing, nothing)
     @ensures length(x0) == casadi.nx(opti) && (lcons === nothing || length(lcons) == length(ucons) == casadi.ng(opti)) "Opti: the values do not have the sizes of the problem"
-    SciMLBase.OptimizationProblem(f, x0, p0; lcons, ucons, options...)
+    integer = integer_unknowns(opti)
+    @ensures length(integer) == length(x0) "Opti: the domains do not have the size of the unknowns"
+    SciMLBase.OptimizationProblem(f, x0, p0; lcons, ucons, int = any(integer) ? integer : nothing, options...)
 end
 
 """

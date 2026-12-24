@@ -61,9 +61,14 @@ its steps, for example when a rebound is lower than the tolerances, the call thr
 ## Use several event functions
 
 Make `"zero"` a column of event functions, and `"transition"` one column for all of them
-or one column per function. The further result `ie` holds the function behind each event;
-when two change their sign in one root search, the first counts. A ball in a box with
-drag bounces on the floor `x = 0` and between the walls `y = ±1.5`:
+or one column per function. The further result `ie` holds the function behind each event.
+Functions that change their sign at the same time are successive events at that time, and the
+transition of one applies before the next event is looked for; a ball that hits a corner turns
+both of its speeds. These events come in the order of their computed times, which have the
+error of the tolerances, and in the order of the elements when those are equal. Do not rely on
+one order when the transitions give another state in the other order. `events` must count each of them, because
+with `terminal = true` the integration ends at the last one that it counts. A ball in a box
+with drag bounces on the floor `x = 0` and between the walls `y = ±1.5`:
 
 ```julia
 s = MX.sym("s", 4)                                         # s = [x, y, vx, vy]

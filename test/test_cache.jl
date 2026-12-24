@@ -83,6 +83,34 @@ end
     @test occursin("LinearAlgebra = ", read(joinpath(directory, package, "Project.toml"), String))
 end
 
+# Regression: the addresses of the library are null in a package that Julia loads from its file, and the call crashed.
+@testset "cache: a function of a compiled library" begin
+    compiler = something(Sys.which("cc"), Sys.which("gcc"), Some(nothing))
+    if compiler === nothing
+        @test_skip "no C compiler"
+    else
+        directory = mktempdir()
+        a = SX.sym("a", 2)
+        # The function needs work vectors, whose sizes come from the library.
+        model = CasADiCodegen.Function("model", [a], [casadi.sin(a) * casadi.exp(a[1]) + casadi.cos(a[2])])
+        cd(directory) do
+            casadi.generate(model, "model.c", Dict("with_header" => false))
+            run(`$compiler -shared -fPIC -O1 model.c -o libmodel.so`)
+        end
+        x = MX.sym("x", 2)
+        f = CasADiCodegen.Function("f", [x], [2 * casadi.external("model", joinpath(directory, "libmodel.so"))(x)])
+        g = build_function(f; expression = Val{false}, nonzeros = true, cache = mktempdir())
+        v = [0.4, -1.1]
+        expected = [2 .* (sin.(v) .* exp(v[1]) .+ cos(v[2]))]
+        # Several tasks make the first call at the same time.
+        tasks = [Threads.@spawn Base.invokelatest(g, [zeros(2)], (v,)) for _ in 1:4]
+        @test all(task -> fetch(task) ≈ expected, tasks)
+        results = [zeros(2)]
+        Base.invokelatest(g, results, (v,))
+        @test Base.invokelatest((r, x) -> @allocated(g(r, x)), results, (v,)) <= 256
+    end
+end
+
 @testset "cache: a function without inputs" begin
     k = CasADiCodegen.Function("k", SX[], [SX(2.5)])
     for force_SA in (false, true)

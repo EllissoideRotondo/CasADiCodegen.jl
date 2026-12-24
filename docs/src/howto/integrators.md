@@ -47,6 +47,10 @@ xf
 The keywords `specialize`, `adjoint`, `mass` and those of events belong to `integrator`,
 and the others, such as `abstol`, `reltol` and `maxiters`, go to the solver.
 
+A tolerance can be a vector with one element per state, followed by one per quadrature. The
+derivatives of a state then have the tolerance of that state. A vector is an error with
+`adjoint = true` and with `modes`, where the solver integrates states of other kinds.
+
 ## Choose the output times or make them inputs
 
 | Call | Function | Result |

@@ -383,6 +383,7 @@ end
     drop = build_function(CasADiCodegen.Function("d", [x0, q], [D(x0, q, MX(0.0), MX(20.0))[2]]); nonzeros = true, expression = Val{false})
     event(v) = (res = [zeros(eltype(v), 1)]; drop(res, (v[1:2], v[3:3])); res[1][1])
     @test isapprox(ForwardDiff.gradient(event, [10.0, 3.0, 9.81]), ForwardDiff.gradient(landing, [10.0, 3.0, 9.81]); atol = 1e-8)
+    @test isapprox(ForwardDiff.hessian(event, [10.0, 3.0, 9.81]), ForwardDiff.hessian(landing, [10.0, 3.0, 9.81]); rtol = 1e-10)
     # Bug: at a large time the step of a finite difference was less than the spacing of the numbers.
     # The surface moves with the speed 0.5, so x1 = a + v (t - T0) reaches it after (1 - a) / (v - 0.5).
     t, T0 = SX.sym("t"), 8.0e8
@@ -479,6 +480,10 @@ end
     for height in (0.0, 1e-16, -1e-16)
         @test closeto(casadi_eval(F, [height, 0.05, 0.0], 0.5, 0.0, 0.2)[1:1], [rebound(0.0, 0.05, 0.5, 0.2)], 1e-7)
     end
+    # A start on the surface at rest there, x1 = 0.01 t^2 - t^3 / 6, with a step longer than the return to the surface at 0.06.
+    rest = Dict("x" => x, "ode" => vcat(x[2], x[3], SX(-1.0)), "zero" => x[1])
+    R = integrator("rest", Vern9(), rest; exact = false, dt = 0.1, TIGHT...)
+    @test closeto(casadi_eval(R, [0.0, 0.0, 0.02], 0.0, 1.0)[2:3], [[0.06], [1.0]], 1e-9)
     # A rebound far below the tolerance cannot be followed: an error, and no wrong state.
     @test_throws "missed an event" casadi_eval(F, [1.0, 0.0, 0.0], 1e-9, 0.0, 1.0)
 end
@@ -548,6 +553,70 @@ end
 
     @test_throws "one column per event function" integrator("wide", Vern9(), merge(walls, Dict("transition" => hcat(x, x))); TIGHT...)
     @test_throws "exact" integrator("plain", Vern9(), delete!(copy(fall), "zero"); exact = false, TIGHT...)
+end
+
+# Two event functions that cross zero at the same time are two events at that time, each with its transition.
+@testset "events at the same time" begin
+    # A ball without gravity flies to the corner of two walls, x1 = 0 and x2 = 0; each wall turns one speed around.
+    s = SX.sym("s", 4)
+    corner = Dict("x" => s, "ode" => vcat(s[3], s[4], SX(0.0), SX(0.0)), "zero" => vcat(s[1], s[2]),
+                  "transition" => hcat(vcat(s[1], s[2], -s[3], s[4]), vcat(s[1], s[2], s[3], -s[4])))
+    F = integrator("corner", Vern9(), corner; events = 4, exact = false, terminal = false, direction = -1, TIGHT...)
+    # The distance `a` between the crossings is zero, below the tolerances and far above them.
+    for a in (0.0, 1e-15, -1e-15, 1e-13, -1e-13, 1e-9, -1e-9)
+        ours = casadi_eval(F, [1.0, 1.0 + a, -1.0, -1.0], 0.0, 2.0)
+        @test closeto(ours[[1, 2, 4]], [[1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 2.0, 2.0], [2.0]], 1e-8) && sort(ours[3]) == [0.0, 0.0, 1.0, 2.0]
+    end
+    # The derivatives of the state after both events, and of both times.
+    x0 = MX.sym("x0", 4)
+    out = F(x0, MX(0.0), MX(2.0))
+    f = CasADiCodegen.Function("f", [x0], [out[1], jacobian(out[1], x0), jacobian(out[2][1:2], x0)])
+    turned(v) = [-v[1] - 2 * v[3], -v[2] - 2 * v[4], -v[3], -v[4]]
+    at = [1.0, 1.0, -1.0, -1.0]
+    @test closeto(ode_emitted(f, (at,)), [turned(at), vec(ForwardDiff.jacobian(turned, at)), vec(ForwardDiff.jacobian(v -> [-v[1] / v[3], -v[2] / v[4]], at))], 1e-9)
+    # Without a transition the ball passes both surfaces, and each of them is one event.
+    P = integrator("passes", Vern9(), delete!(copy(corner), "transition"); events = 4, exact = false, terminal = false, TIGHT...)
+    @test closeto(casadi_eval(P, at, 0.0, 2.0), [[-1.0, -1.0, -1.0, -1.0], [1.0, 1.0, 2.0, 2.0], [1.0, 2.0, 0.0, 0.0], [2.0]], 1e-9)
+end
+
+# Regression: events were lost, or came in another order, when two elements change their sign at almost the same time.
+@testset "events near a coincidence" begin
+    s, v = SX.sym("s", 4), SX.sym("v", 4)
+    lines = Dict("x" => s, "p" => v, "ode" => 1 * v, "zero" => vcat(s[1], s[2]))
+    options = (; exact = false, terminal = false)
+    # Two oscillators cross zero almost together at pi / 2, 3 pi / 2 and 5 pi / 2: the record of one coincidence ends before the next one.
+    waves = Dict("x" => s, "ode" => vcat(s[3], s[4], -s[1], -s[2]), "zero" => vcat(s[1], s[2]))
+    P = integrator("waves", Vern9(), waves; events = 6, options..., TIGHT...)
+    for d in (0.0, 1e-12, -1e-8)
+        _, te, ie, ne = casadi_eval(P, [1.0, 1.0, 0.0, d], 0.0, 8.5)
+        @test ne == [6.0] && closeto([te], [[1, 1, 3, 3, 5, 5] .* (pi / 2)], 1e-7) && all(k -> sort(ie[k:k+1]) == [1, 2], 1:2:5)
+    end
+    # Element 1 falls, which is an event, while element 2 rises, which is none.
+    Q = integrator("one_way", Vern9(), lines; events = 2, options..., direction = -1, TIGHT...)
+    for d in (0.0, -1e-15, -1e-13, 1e-13), order in ([1, 2, 3, 4], [2, 1, 3, 4])
+        _, te, ie, ne = casadi_eval(Q, [1.0, -(1 + d), 9.0, 9.0][order], [-1.0, 1.0, 0.0, 0.0][order], 0.0, 3.0)
+        @test ne == [1.0] && ie == [order[1], 0] && closeto([te], [[1.0, 3.0]], 1e-9)
+    end
+    # Two balls in one function hit wall 1 at the same time, and only the first ball hits wall 2 there. Steps of a fixed
+    # length give equal event times, and the searches of the balls alternate.
+    corner = Dict("x" => s, "ode" => vcat(s[3], s[4], SX(0.0), SX(0.0)), "zero" => vcat(s[1], s[2]),
+                  "transition" => hcat(vcat(s[1], s[2], -s[3], s[4]), vcat(s[1], s[2], s[3], -s[4])))
+    B = integrator("balls", Vern9(), corner; events = 2, options..., direction = -1, adaptive = false, dt = 0.25, TIGHT...)
+    a, b = MX.sym("a", 4), MX.sym("b", 4)
+    A, C = B(a, MX(0.0), MX(2.0)), B(b, MX(0.0), MX(2.0))
+    both = CasADiCodegen.Function("both", [a, b], [A[2][1] - C[2][1], A[1], C[1], A[3], C[3]])
+    at, apart = [1.0, 1.0, -1.0, -1.0], [1.0, 1.5, -1.0, -1.0]
+    @test closeto(ode_emitted(both, (at, apart)), [[0.0], ones(4), [1.0, 0.5, 1.0, 1.0], [1.0, 2.0], [1.0, 2.0]], 1e-9)
+    # Transitions whose order matters: numbers with derivatives take the events in the order of the plain numbers.
+    turn = hcat(vcat(s[1], s[2], -s[3] + 0.3 * s[2], s[4] + 0.2 * s[3]), vcat(s[1] + 0.1 * s[2], s[2], s[3], -1.5 * s[4]))
+    curved = merge(corner, Dict("ode" => vcat(s[3], s[4], SX(-0.5), SX(0.0)), "transition" => turn))
+    D = integrator("ordered", Vern9(), curved; events = 2, options..., direction = -1, TIGHT...)
+    f = build_function(D; nonzeros = true, expression = Val{false})
+    call(x) = (res = [zeros(eltype(x), casadi.nnz_out(D, i)) for i in 0:casadi.n_out(D)-1]; f(res, (x, [0.0], [1.4])); reduce(vcat, res))
+    meeting = [1.0, 2 * (sqrt(2.0) - 1), -1.0, -1.0]         # at both walls at the time 2 (sqrt(2) - 1)
+    plain, first_order = call(meeting), call(ForwardDiff.Dual.(meeting, 1.0))
+    @test ForwardDiff.value.(first_order) == plain
+    @test ForwardDiff.value.(ForwardDiff.value.(call(ForwardDiff.Dual.(ForwardDiff.Dual.(meeting, 1.0), 1.0)))) == plain
 end
 
 # With `adjoint`, a reverse derivative integrates the state and its multipliers
@@ -726,6 +795,37 @@ end
     end
     @test occursin("integrator \"F\"", error_text)
     @test occursin("MaxIters", error_text)
+end
+
+@testset "a callback of the user with an event" begin
+    x = SX.sym("x")
+    dae = Dict("x" => x, "ode" => SX(-1.0), "zero" => x)
+    steps = Ref(0)
+    counter = SciMLBase.DiscreteCallback((u, t, integrator) -> (steps[] += 1; false), identity)
+    F = integrator("watched", Vern9(), dae; exact = false, callback = counter, TIGHT...)
+    @test closeto(casadi_eval(F, 1.0, 0.0, 2.0), [[0.0], [1.0], [1.0]], 1e-12) && steps[] > 0
+    # A callback that ends the search itself leaves no event to report.
+    stop = SciMLBase.DiscreteCallback((u, t, integrator) -> t > 0, SciMLBase.terminate!)
+    G = integrator("stopped", Vern9(), dae; exact = false, callback = stop, dt = 0.1, TIGHT...)
+    @test_throws "a callback of the options" casadi_eval(G, 1.0, 0.0, 2.0)
+end
+
+@testset "one tolerance per state" begin
+    # The oscillator x'' = -x with the quadrature of x1; it passes x1 = 0 at the time pi / 2 from (1, 0).
+    x, X = SX.sym("x", 2), MX.sym("X", 2)
+    dae = Dict("x" => x, "ode" => vcat(x[2], -x[1]), "quad" => x[1])
+    options = (; specialize = SciMLBase.AutoSpecialize, abstol = [1e-13, 1e-12, 1e-12], reltol = 1e-13)
+    values(F) = (xf = F(X); f = CasADiCodegen.Function("f", [X], [xf[1], xf[2], jacobian(xf[1], X), hessian(xf[2], X)[1]]); ode_emitted(f, ([1.0, 0.0],)))
+    c, s = cos(1.0), sin(1.0)
+    expected = [[c, -s], [s], [c, -s, s, c], zeros(4)]
+    @test closeto(values(integrator("fixed", Vern9(), dae, 0.0, 1.0; options...)), expected, 1e-10)
+    grid = integrator("grid", Vern9(), dae, 0.0, [0.5, 1.0]; options...)
+    @test closeto(values(X -> [Y[:, 2] for Y in grid(X)]), expected, 1e-10)
+    E = integrator("event", Vern9(), merge(dae, Dict("zero" => x[1])); options...)
+    te = E(X, MX(0.0), MX(3.0))[3]
+    @test closeto(ode_emitted(CasADiCodegen.Function("f", [X], [te, jacobian(te, X)]), ([1.0, 0.0],)), [[pi / 2], [0.0, 1.0]], 1e-10)
+    @test_throws "3 elements" integrator("short", Vern9(), dae, 0.0, 1.0; abstol = [1e-13, 1e-12])
+    @test_throws "adjoint" integrator("back", Vern9(), dae, 0.0, 1.0; options..., adjoint = true)
 end
 
 @testset "limits of the integrator" begin

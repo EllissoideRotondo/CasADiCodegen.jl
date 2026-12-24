@@ -146,12 +146,14 @@ end
     slide = integrator("slide", Vern9(), Dict("x" => y, "ode" => 0.5 - n), 0.0, 4.0; modes = n => y, switches = 3, TIGHT...)
     y0 = MX.sym("y0")
     @test_throws "slide" ode_emitted(CasADiCodegen.Function("s", [y0], [slide(y0)]), ([1.0],))
-    # Two switching functions on one surface change their sign in one search: the second mode stays wrong.
+    # Two switching functions on one surface change their sign at the same time: both modes switch there.
+    # From rest, z'' = 1 to z = 1 at the time sqrt(2), and z'' = -1 after it.
     z, w = SX.sym("z", 2), SX.sym("w", 2)
     twice = integrator("twice", Vern9(), Dict("x" => z, "ode" => vcat(z[2], (w[1] + w[2]) / 2)), 0.0, 2.0;
                        modes = w => vcat(1 - z[1], 1 - z[1]), switches = 2, TIGHT...)
     z0 = MX.sym("z0", 2)
-    @test_throws "one surface" casadi_eval(CasADiCodegen.Function("t", [z0], [twice(z0)]), [0.0, 0.0])
+    both = CasADiCodegen.Function("t", [z0], [twice(z0), casadi.jacobian(twice(z0), z0)])
+    @test closeto(casadi_eval(both, [0.0, 0.0]), [[4 * sqrt(2) - 4, 2 * sqrt(2) - 2], [3 - 2 * sqrt(2), -sqrt(2), 2 * sqrt(2) - 2, -1.0]], 1e-8)
     # An event function of the user beside the switch, at v = -1/2 after it. The integration ends
     # there, before the transition of the user, and the results are those without modes.
     model, modes = thrust_model()
@@ -266,6 +268,21 @@ end
     @test_throws ArgumentError smoothed((x[1] > 0) * (y > 0) == 1, w)
     @test_throws ArgumentError smoothed(sign(x[1]), MX.sym("w"))
     @test_throws ArgumentError smoothed(CasADiCodegen.Function("g", [x, w], [sign(x[1])], ["x", "width"], ["r"]))
+end
+
+# Regression: an element index that is a smoothed value was truncated, so the element of the other side was read.
+@testset "smoothed refuses a soft value as an element index" begin
+    x, v, w = MX.sym("x"), MX.sym("v", 2), MX.sym("w")
+    condition = x > 0
+    @test_throws "OP_GETNONZEROS_PARAM" smoothed(casadi.get_nz(v, false, condition), w)
+    @test_throws "OP_FIND" smoothed(casadi.find(condition * v), w)
+    changed(value, place) = (y = 1 * v; casadi.set_nz(y, value, false, place); y)
+    @test_throws "OP_SETNONZEROS_PARAM" smoothed(changed(x, condition), w)
+    # A soft value that is read or written at a plain index stays allowed.
+    k = MX.sym("k")
+    @test evaluated([x, v, k, w], [smoothed(changed(abs(x), k), w; inputs = x)], -1.0, [10.0, 20.0], 1.0, 1e-3) == [10.0, 1.0]
+    read = smoothed(casadi.get_nz(condition * v, false, k), w; inputs = x)
+    @test evaluated([x, v, k, w], [read], 1.0, [10.0, 20.0], 1.0, 1e-3) == [20.0]
 end
 
 @testset "smoothed of an MX function with a call" begin

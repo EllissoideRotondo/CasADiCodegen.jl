@@ -3,6 +3,8 @@ import ADTypes
 import DifferentiationInterface
 import ForwardDiff
 import LinearAlgebra
+using OrdinaryDiffEqVerner: Vern9
+import SciMLBase
 using StaticArrays: SVector, SMatrix
 
 module CallbackModels
@@ -32,7 +34,8 @@ casadi.eval_(::PlainCallback, arg) = [arg[1]]
 
 const DRAG_X = [0.7, -1.3, 0.4]
 
-emitted(f, res, arg; kwargs...) = build_function(f; nonzeros = true, expression = Val{false}, kwargs...)(res, arg)
+emitted_form(f; kwargs...) = build_function(f; nonzeros = true, expression = Val{false}, kwargs...)
+emitted(f, res, arg; kwargs...) = emitted_form(f; kwargs...)(res, arg)
 
 @testset "two Julia functions of one name stay apart" begin
     # CasADi serializes a callback as its class and name, so the text alone does not tell them apart.
@@ -276,4 +279,47 @@ end
         @test value(g) == [1.0]
         @test value(h) == [5.0]
     end
+end
+
+# Regression: a call took the sensitivities that an earlier call had left. The right side reads data
+# that changes between two calls, and the last arguments of the integrator show which data it used.
+@testset "sensitivities of an earlier call are not used again" begin
+    rate, failing = Ref(1.0), Ref(false)
+    decay = callback(v -> [-rate[] * v[1]], "decay", (1,), (1,); jacobian = v -> fill(-rate[], 1, 1))
+    guard = callback(v -> failing[] ? error("the guard fails") : [v[1]], "guard", (1,), (1,))
+    x, x0 = MX.sym("x", 1), MX.sym("x0", 1)
+    F = integrator("F", Vern9(), Dict("x" => x, "ode" => decay(x)), 0.0, 1.0; abstol = 1e-12, reltol = 1e-12)
+    # The state at one point and the Jacobian at another: no Jacobian takes the record of the state.
+    apart = emitted_form(CasadiFunction("apart", [x0], [F(x0), jacobian(F(2 * x0), x0)]))
+    # A call that throws between the integration of the state and the use of its sensitivities.
+    guarded = emitted_form(CasadiFunction("guarded", [x0], [guard(F(x0)), jacobian(F(x0), x0)]))
+    value(g, v) = g([zeros(1), zeros(1)], ([v],))[2][1]
+    @test value(apart, 1.0) ≈ 2exp(-1.0) rtol = 1e-9
+    failing[] = true
+    @test_throws "the guard fails" value(guarded, 0.7)
+    failing[] = false
+    rate[] = 3.0
+    @test value(apart, 0.5) ≈ 2exp(-3.0) rtol = 1e-9
+    @test value(guarded, 0.7) ≈ exp(-3.0) rtol = 1e-9
+end
+
+# Regression: a generated function that a callback calls dropped the results that the outer call had kept for its sensitivities.
+@testset "a nested call keeps the integrations of the outer call" begin
+    runs = Ref(0)
+    law = callback(v -> (runs[] += 1; [-v[1]]), "law", (1,), (1,); jacobian = v -> fill(-1.0, 1, 1))
+    x, x0 = MX.sym("x", 1), MX.sym("x0", 1)
+    F = integrator("F", Vern9(), Dict("x" => x, "ode" => law(x)), 0.0, 1.0; abstol = 1e-12, reltol = 1e-12)
+    paired = emitted_form(CasadiFunction("paired", [x0], [F(x0), jacobian(F(x0), x0)]))
+    failing = Ref(false)
+    inner = callback(v -> (y = paired([zeros(1), zeros(1)], ([v[1]],))[1]; failing[] ? error("the inner call fails") : y), "inner", (1,), (1,))
+    outer = emitted_form(CasadiFunction("outer", [x0], [F(x0), inner(2 * x0), jacobian(F(x0), x0)]))
+    results = [zeros(1) for _ in 1:3]
+    counted(f, n) = (runs[] = 0; f(results[1:n], ([0.7],)); runs[])
+    one = counted(paired, 2)
+    @test counted(outer, 3) <= 2.5 * one                     # two integrations: the outer call has one, and the inner call one
+    @test reduce(vcat, results) ≈ [0.7, 1.4, 1.0] .* exp(-1.0) rtol = 1e-9
+    failing[] = true
+    @test_throws "the inner call fails" counted(outer, 3)
+    failing[] = false
+    @test counted(outer, 3) <= 2.5 * one
 end

@@ -144,8 +144,12 @@ const TRUTH_PRESERVING = (:OP_ASSIGN, :OP_GETNONZEROS, :OP_RESHAPE, :OP_TRANSPOS
                           :OP_PROJECT, :OP_DENSIFY, :OP_SPARSIFY)
 
 "Operations that `smoothed` keeps, and that would move their switch on a soft operand."
-const KEPT_SWITCHES = (:OP_EQ, :OP_NE, :OP_FLOOR, :OP_CEIL, :OP_FMOD, :OP_REMAINDER, :OP_LOW,
+const KEPT_SWITCHES = (:OP_EQ, :OP_NE, :OP_FLOOR, :OP_CEIL, :OP_FMOD, :OP_REMAINDER, :OP_LOW, :OP_FIND,
                        :OP_IF_ELSE_ZERO, :OP_NOT, :OP_AND, :OP_OR)
+
+"The places, among the operands of the operation `op`, of those that are element indices (see `INDEX_OPERATIONS`)."
+index_operands(op::Symbol, count::Integer) = op === :OP_GETNONZEROS_PARAM ? (2:count) :
+                                             op in (:OP_SETNONZEROS_PARAM, :OP_ADDNONZEROS_PARAM) ? (3:count) : (1:0)
 
 "The state of one run of `smoothed`: the kind, the switches kept on the chosen inputs, the transformed callees, and the count of rewrites."
 mutable struct Smoothing
@@ -209,16 +213,18 @@ end
 
 Check the operation `op` that `smoothed` keeps, on operands with the flags `flags`, and
 return the flag of its result. A switch on a soft operand throws `ArgumentError`, since a
-soft value is never exactly 0 or an integer and the switch would move. A switch on the
-chosen inputs is recorded in `s.kept`.
+soft value is never exactly 0 or an integer and the switch would move. So does a soft
+element index, which the operation truncates to an integer. A switch on the chosen inputs
+is recorded in `s.kept`.
 """
 function kept_operation!(op::Symbol, flags::Vector{UInt8}, s::Smoothing)
     isempty(flags) && return 0x00
     if op in KEPT_SWITCHES
         interest = op === :OP_IF_ELSE_ZERO ? flags[1:1] : flags
-        @requires !any(soft, interest) "smoothed: $op of a smoothed value that is not a condition; the value is never exactly 0 or an integer, so the switch would move. Write the test on the switching function itself."
+        @requires !any(soft, interest) "smoothed: $op of a smoothed value$(all(truth, interest) ? "" : " that is not a condition"); the value is never exactly 0 or an integer, so the switch would move. Write the test on the switching function itself."
         haskey(NONSMOOTH, op) && any(selected, interest) && push!(s.kept, op)
     end
+    @requires !any(soft, view(flags, index_operands(op, length(flags)))) "smoothed: an element index of $op is a smoothed value, which is not an integer, so another element would be used. Choose between the elements with `if_else`."
     flag = reduce(|, flags) & (SELECTED | SOFT)
     op in TRUTH_PRESERVING && all(truth, flags) ? flag | TRUTH : flag
 end
@@ -534,7 +540,9 @@ Throws an `ArgumentError`:
 - for SX and MX together;
 - for an `input` name that `f` already has, or an entry of `inputs` that `f` does not have;
 - for a kept operation on a smoothed value, such as `if_else((x > 0) + (y > 0), a, b)`,
-  whose switch would move.
+  whose switch would move;
+- for `find` of a smoothed value, or a smoothed value as an element index, such as
+  `get_nz(v, false, x > 0)`.
 
 # Examples
 ```jldoctest

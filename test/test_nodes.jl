@@ -395,6 +395,14 @@ end
         bare = K.ExternalCall("bare", joinpath(directory, "libbare.so"), [1], [1])
         @test bare([2.0]) == ([6.0],)
         @test_throws "failed with the code 1" bare([-2.0])
+        # Regression: a refused memory object went to the function as the place -1.
+        write(joinpath(directory, "busy.c"), """
+            int busy_checkout(void) { return -1; }
+            void busy_release(int mem) {}
+            int busy(const double** arg, double** res, long long* iw, double* w, int mem) { res[0][0] = mem; return 0; }
+            """)
+        run(`$compiler -shared -fPIC $(joinpath(directory, "busy.c")) -o $(joinpath(directory, "libbusy.so"))`)
+        @test_throws "\"busy\" gave no memory object" K.ExternalCall("busy", joinpath(directory, "libbusy.so"), [1], [1])([1.0])
     end
 end
 

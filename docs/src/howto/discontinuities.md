@@ -117,8 +117,8 @@ in the calling code. The rules are:
 !!! details "When `modes` fails: sliding, close switches and grazing"
     The event search checks the sign at 10 points of each solver step; with free times
     the keyword `interp_points` sets this number, and with fixed times it stays 10. A call
-    throws for a sliding arc, where the flow does not leave the surface, and for two
-    switching functions that change their sign in one step of the search. Near a grazing
+    throws for a sliding arc, where the flow does not leave the surface. Switching functions
+    that change their sign at the same time are successive switches at that time. Near a grazing
     contact the derivative is discontinuous where the number of switches changes.
 
 ## Replace the switches with smooth functions

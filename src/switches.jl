@@ -103,17 +103,17 @@ function switched_events(name::AbstractString, parts; events::Integer, terminal:
     searches = wanted + switches + 1
     p_value = has_p ? q[1] : Front.MX(0, 1)
     state, start, sums = x0, t0, Front.MX[]
-    users, switched, done, previous = number(0), number(0), number(0), number(0)
+    users, switched, done, previous = number(0), number(0), number(0), fill(number(0), k > 1 ? 2 : 1)
     user_time, user_place, user_hit = fill(number(0), wanted), fill(number(0), wanted), fill(number(0), wanted)
     switch_time, switch_place, switch_hit = fill(number(0), switches), fill(number(0), switches), fill(number(0), switches)
     for search in 1:searches
         # Loop invariant: `state` at the time `start` follows the events found so far, each with its transition;
         # `users` and `switched` count the events of the user and the switches among them.
         horizon = terminal && wanted > 0 ? casadi.if_else(done, start, tf) : tf
-        # The guess carries the place of the event at `start`, so that the search does not find it again.
-        found = event_time(vertcat([horizon, previous]), state, q..., start, horizon)
+        # The guess carries the results of the search that found the event at `start`, so that the search does not find it again.
+        found = event_time(vertcat([horizon, previous...]), state, q..., start, horizon)
         te, place = found[1], found[2]
-        previous = place
+        previous = [found[i] for i in 2:length(previous)+1]
         result = arc(state, q..., start, te)
         has_quad && push!(sums, result[2])
         state, start = has_quad ? result[1] : result, te
@@ -255,8 +255,7 @@ function checked_modes(f::ModeFunctions, name::AbstractString, X, p, t)
     S = f.surface(x, p, t)
     agree = casadi.mmin(casadi.times(m, S) + sqrt(eps()) * (1 + casadi.abs(S))) >= 0
     casadi.attachAssert(x, agree, "integrator \"$name\": a mode does not match the sign of its switching function at an output time. " *
-                             "Two switching functions changed their sign in one step of the event search, as two on one surface do, one changed its sign at an output time, " *
-                             "or the flow slides on a surface")
+                             "A switching function changed its sign at an output time, or the flow slides on a surface")
 end
 
 """

@@ -23,7 +23,7 @@ its results differ from those of CasADi.
 | Linearization, order of equations, index reduction | `linearization`, `block_triangular_form` and `reduce_index` of a semi-explicit DAE (see [Linearize a model and order its equations](@ref)) |
 | Roots of equations | `rootfinder(name, alg, f)`, dense unknowns and arguments, derivatives of any order; static arrays up to 16 unknowns, vectors beyond |
 | Ordinary differential equations | `integrator(name, alg, dae, t0, tf)`, with free times as `integrator(name, alg, dae)` or with a vector `tf`; quadratures, forward sensitivities, adjoint sensitivities with `adjoint = true`. With free times, events of one or several event functions, each with a state transition and a fixed or bounded count; the default `direction = 0` finds both changes of sign, where the integrators of CasADi find a change from positive to negative only. Algebraic states with `mass`, with sensitivities and events but not with a vector of times |
-| Discontinuous right sides | A warning, or `ArgumentError` with `nonsmooth = :error`, for a switch on the state, or on time and a parameter together, in the integrators of this package and, with the keyword `nonsmooth` of `Solvers`, in code that replaces a CasADi integrator. Switches as events with `modes = m => S` and a bound `switches`, at fixed, free or vector times, with the switch times as results. A sliding arc or two switches in one step of the event search throws (see [Get correct derivatives from a model with switches](@ref discontinuities)) |
+| Discontinuous right sides | A warning, or `ArgumentError` with `nonsmooth = :error`, for a switch on the state, or on time and a parameter together, in the integrators of this package and, with the keyword `nonsmooth` of `Solvers`, in code that replaces a CasADi integrator. Switches as events with `modes = m => S` and a bound `switches`, at fixed, free or vector times, with the switch times as results. A sliding arc throws (see [Get correct derivatives from a model with switches](@ref discontinuities)) |
 | Smoothing of switches | `smooth_step`, `smooth_sign`, `smooth_abs`, `smooth_max`, `smooth_min` on numbers, SX and MX. `smoothed` of an SX or MX expression or function, also through calls, `map` and `conditional`; it leaves equality tests, `floor`, `ceil`, `fmod`, `remainder`, the index of `conditional`, `linear` interpolants, Julia callbacks, external functions and solvers unchanged. An SX function that calls another function is refused; its MX form works. `natural_continuation` in the width |
 | Rules for automatic differentiation | `CasADiCodegen.differentiable(f)`: forward and reverse rules for ChainRulesCore.jl |
 | Julia functions on symbols | `inv(A, lsolver)` with a CasADi linear solver, `log2`, `exp2`, `abs2`, `SpecialFunctions.erf`, `SpecialFunctions.erfinv`; `LinearAlgebra.norm(x, p)` of a symbolic matrix or an array of symbols, elementwise, for every `p`; `LinearAlgebra.opnorm` with `p = 1`, `p = Inf`, and `p = 2` of a row or column |
@@ -131,3 +131,9 @@ that this package loads counts the references to its objects without a lock, so 
 calls, tracing and code generation must run on one thread. Julia can also free a CasADi
 object on another thread while a session builds functions; `julia -t 1,0` starts a session
 with one thread, where this cannot occur.
+
+A compiled external function that keeps memory between calls must run on one thread at a
+time. The C code that CasADi generates for such a function, for example an `ipopt` solver,
+holds `CASADI_MAX_NUM_THREADS` memory objects, one by default. It gives them out without a
+lock, so a larger number at compilation does not make calls from several threads safe. A
+call that gets no memory object throws an error.

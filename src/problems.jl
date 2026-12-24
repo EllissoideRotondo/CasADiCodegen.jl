@@ -395,6 +395,15 @@ function optimization_model(S::casadi.Function)
     (; name, objective, constraints, nx = casadi.nnz_in(objective, 0), np = casadi.nnz_in(objective, 1), ng = casadi.nnz_out(constraints, 0))
 end
 
+"""
+    discrete_unknowns(S::CasADiCodegen.Function) -> Vector{Bool}
+
+Return the option `discrete` of the solver `S` of CasADi for optimization problems: for each
+unknown, whether it is an integer. The vector is empty when the option is not set.
+"""
+discrete_unknowns(S::casadi.Function) =
+    Vector{Bool}(serial_value(serial_bytes(S), casadi.is_a(S, "Conic") ? "Conic::discrete" : "Nlpsol::discrete"))
+
 part(v, from::Int, n::Int) = n == 0 ? MX(0, 1) : v[from+1:from+n]::MX
 
 nonzero_column(v) = casadi.is_dense(v) ? casadi.vec(v) : casadi.nnz(casadi.sparsity(v)) == 0 ? MX(0, 1) : vertcat(MX[e for e in casadi.nonzeros(v)])
@@ -662,6 +671,7 @@ function solver_conic(callee::casadi.Function)
     model = optimization_model(callee)
     label = "solver \"$(model.name)\""
     @requires !isempty(methods(optimizer)) "$label: a solver of the SciML ecosystem needs SciMLBase.jl; load it"
+    @requires !any(discrete_unknowns(callee)) "$label: the replacement by a SciML solver does not keep the integer unknowns of the option discrete"
     nx, np, ng = model.nx, model.np, model.ng
     solve = optimizer(model.name, solver.alg, optimization_functions(model; hessians = needs_hessians(solver.alg)), (nx, np, ng),
                       solver.options)
@@ -682,6 +692,7 @@ function solver_optimization(callee::casadi.Function)
     model = optimization_model(callee)
     label = "solver \"$(model.name)\""
     @requires !isempty(methods(optimizer)) "$label: a solver of the SciML ecosystem needs SciMLBase.jl; load it"
+    @requires !any(discrete_unknowns(callee)) "$label: the replacement by a SciML solver does not keep the integer unknowns of the option discrete"
     @requires all(casadi.is_dense(casadi.sparsity_in(callee, i)) && casadi.size2_in(callee, i) <= 1 for i in 0:1) "$label: the unknowns and the parameters must be dense column vectors"
     nx, np, ng = model.nx, model.np, model.ng
     solve = optimizer(model.name, solver.alg, optimization_functions(model; hessians = needs_hessians(solver.alg)), (nx, np, ng),

@@ -28,7 +28,11 @@ after the first one of a task.
 
 The library gives the sizes of the work vectors with `name_work`, and a memory
 object with `name_checkout` and `name_release`; each of the three can be
-absent.
+absent. A call throws an error when `name_checkout` gives no memory object.
+
+A precompiled package can hold the object. The addresses of the library are not
+valid in another process, and Julia loads them as null, so the first call there
+opens the library again and reads the addresses and the sizes from it.
 
 The arguments must be contiguous vectors of `Float64`, because the function is
 compiled code. Only the element type is checked.
@@ -38,22 +42,39 @@ mutable struct ExternalCall
     const library::String
     const nnz_in::Vector{Int}
     const nnz_out::Vector{Int}
-    const entry::Ptr{Cvoid}
-    const checkout::Ptr{Cvoid}
-    const release::Ptr{Cvoid}
-    const sizes::NTuple{4,Int}                  # of the pointers to arguments and to results, and of the two work vectors
-    function ExternalCall(name::AbstractString, library::AbstractString, nnz_in, nnz_out)
-        handle = Libdl.dlopen(library)
-        entry = Libdl.dlsym(handle, name)
-        optional(suffix) = something(Libdl.dlsym(handle, name * suffix; throw_error = false), C_NULL)
+    @atomic entry::Ptr{Cvoid}                   # null: the library is not open, and the fields below are not valid
+    checkout::Ptr{Cvoid}
+    release::Ptr{Cvoid}
+    sizes::NTuple{4,Int}                        # of the pointers to arguments and to results, and of the two work vectors
+    ExternalCall(name::AbstractString, library::AbstractString, nnz_in, nnz_out) =
+        open_library!(new(String(name), String(library), collect(Int, nnz_in), collect(Int, nnz_out), C_NULL, C_NULL, C_NULL, (0, 0, 0, 0)))
+end
+
+const LIBRARY_LOCK = ReentrantLock()
+
+"""
+    open_library!(e::ExternalCall) -> e
+
+Open the library of `e` and read the addresses of its functions and the sizes of the work
+vectors, unless another task has done so. The address of the function is written last, so a
+task that finds it also finds the other fields.
+"""
+@noinline function open_library!(e::ExternalCall)
+    lock(LIBRARY_LOCK) do
+        (@atomic :acquire e.entry) == C_NULL || return
+        handle = Libdl.dlopen(e.library)
+        entry = Libdl.dlsym(handle, e.name)
+        optional(suffix) = something(Libdl.dlsym(handle, e.name * suffix; throw_error = false), C_NULL)
         sizes = [Ref{Clonglong}(0) for _ in 1:4]
         work = optional("_work")
         work == C_NULL || ccall(work, Cint, (Ref{Clonglong}, Ref{Clonglong}, Ref{Clonglong}, Ref{Clonglong}), sizes[1], sizes[2], sizes[3], sizes[4])
         counted = optional("_incref")
         counted == C_NULL || ccall(counted, Cvoid, ())
-        new(String(name), String(library), collect(Int, nnz_in), collect(Int, nnz_out), entry, optional("_checkout"), optional("_release"),
-            (max(sizes[1][], length(nnz_in)), max(sizes[2][], length(nnz_out)), sizes[3][], sizes[4][]))
+        e.checkout, e.release = optional("_checkout"), optional("_release")
+        e.sizes = (max(sizes[1][], length(e.nnz_in)), max(sizes[2][], length(e.nnz_out)), sizes[3][], sizes[4][])
+        @atomic :release e.entry = entry
     end
+    e
 end
 
 function external_work(e::ExternalCall)
@@ -68,6 +89,7 @@ function (e::ExternalCall)(arguments::Vararg{Any,N}) where {N}
     for a in arguments
         @requires eltype(a) === Float64 "\"$(e.name)\" is compiled code, which takes Float64 only; got $(eltype(a))"
     end
+    (@atomic :acquire e.entry) == C_NULL && open_library!(e)
     s = external_work(e)::ExternalWork
     flag = GC.@preserve arguments s begin
         for (i, a) in enumerate(arguments)
@@ -77,7 +99,8 @@ function (e::ExternalCall)(arguments::Vararg{Any,N}) where {N}
             s.res[o] = isempty(r) ? C_NULL : pointer(r)
         end
         memory = e.checkout == C_NULL ? Cint(0) : ccall(e.checkout, Cint, ())
-        flag = ccall(e.entry, Cint, (Ptr{Ptr{Float64}}, Ptr{Ptr{Float64}}, Ptr{Clonglong}, Ptr{Float64}, Cint), s.arg, s.res, s.iw, s.w, memory)
+        memory >= 0 || error("the external function \"$(e.name)\" gave no memory object (its checkout returned $memory): all of them are in use, or one could not be initialized")
+        flag = ccall((@atomic :monotonic e.entry), Cint, (Ptr{Ptr{Float64}}, Ptr{Ptr{Float64}}, Ptr{Clonglong}, Ptr{Float64}, Cint), s.arg, s.res, s.iw, s.w, memory)
         e.release == C_NULL || ccall(e.release, Cvoid, (Cint,), memory)
         flag
     end

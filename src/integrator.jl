@@ -106,9 +106,9 @@ taken yet.
 - Records `head:count` are live. Each has the initial state, the parameters
   and the final state. The vectors of the other records are free.
 - `latest` holds the arguments and the result of the last integration.
-- `epoch` is the call of a generated function in which that integration ran
-  (see `CALL_EPOCH`). A call with the same arguments in the same epoch takes
-  that result with no new run.
+- `epoch` is the call of a generated function that made the live records and
+  `latest` (see `CallCount`). A call with the same arguments in the same epoch
+  takes `latest` with no new run. In another epoch, `memo` removes the records.
 """
 mutable struct Memo{T}
     initial::Vector{Vector{T}}
@@ -122,14 +122,53 @@ end
 Memo{T}() where {T} = Memo{T}(Vector{T}[], Vector{T}[], Vector{T}[], 1, 0, (T[], T[], T[]), 0)
 
 """
-Count of the calls of generated functions that pair integrations; `new_call!`
-increments it. A result is reused only inside the call that made it, because a
-Julia function in the right side can read data that the user changes
-between two calls. The count only grows, so a call in another task can make an
-integration run again, but never gives it an old result.
+    CallCount
+
+The calls of generated functions that pair integrations, in one task. A result is
+reused only inside the call that made it, because a Julia function in the right
+side can read data that the user changes between two calls. A task has its own
+count, as it has its own memos, so the calls of other tasks do not make an
+integration run again.
+
+- `last` is the number of the last call that started, and `new_call!` gives the next one.
+- `epoch` is the number of the call that runs.
+- `depth` is the number of Julia functions, called by generated functions, in which that
+  call runs (see `nested`). Each depth has memos of its own, so that a generated function
+  that a Julia function calls does not take the place of the results of the outer call.
 """
-const CALL_EPOCH = Threads.Atomic{Int}(0)
-new_call!() = (Threads.atomic_add!(CALL_EPOCH, 1); nothing)
+mutable struct CallCount
+    last::Int
+    epoch::Int
+    depth::Int
+end
+# The numbers start at 1, since the epoch 0 of a memo means that it holds no result.
+call_count() = get!(() -> CallCount(1, 1, 0), task_local_storage(), CallCount)::CallCount
+call_epoch() = call_count().epoch
+new_call!() = (calls = call_count(); calls.epoch = calls.last += 1; nothing)
+
+"""
+    nested(f, arguments...)
+
+Call the Julia function `f` from a generated function that pairs integrations. The call of
+the generated function goes on after it, also when `f` throws, whatever generated functions
+`f` calls.
+"""
+function nested(f::F, arguments::Vararg{Any,N}) where {F,N}
+    calls = call_count()
+    epoch = calls.epoch
+    calls.depth += 1
+    try
+        return f(arguments...)
+    finally
+        calls.epoch, calls.depth = epoch, calls.depth - 1
+    end
+end
+
+"What a generated function that pairs integrations calls in place of any other Julia function `f` (see `nested`)."
+struct NestedCall{F}
+    f::F
+end
+(n::NestedCall)(arguments::Vararg{Any,N}) where {N} = nested(n.f, arguments...)
 
 first_statements(sites) = any(site -> site isa Union{Ahead,Remembered}, values(sites)) ? Any[:($new_call!())] : Any[]
 
@@ -147,17 +186,32 @@ next call overwrites it.
 """
 function latest!(memo::Memo{T}, run, x0, q) where {T}
     initial, parameters, result = memo.latest
-    T <: AbstractFloat && memo.epoch == CALL_EPOCH[] && initial == x0 && parameters == q && return result
-    fresh = run(x0, q)
+    T <: AbstractFloat && memo.epoch == call_epoch() && initial == x0 && parameters == q && return result
+    # `Ahead` and `Remembered` belong to this call of the generated function; the solver calls the functions of the user.
+    fresh = run isa Union{Ahead,Remembered} ? run(x0, q) : nested(run, x0, q)
     memo.epoch = 0                          # no result while the vectors change
     copyto!(resize!(initial, length(x0)), x0)
     copyto!(resize!(parameters, length(q)), q)
     copyto!(resize!(result, length(fresh)), fresh)
-    memo.epoch = CALL_EPOCH[]
+    memo.epoch = call_epoch()
     result
 end
 
-memo(sensitivity, ::Type{T}) where {T} = get!(() -> Memo{T}(), task_local_storage(), (sensitivity, Memo{T}))::Memo{T}
+"""
+    memo(sensitivity, T) -> Memo{T}
+
+Return the memo of this task for the integration `sensitivity`, the number type `T` and the
+depth of the call (see `CallCount`),
+without the records of an earlier call of a generated function. Such records stay when the
+function takes the state at one point and the sensitivities at another, or when it throws.
+"""
+function memo(sensitivity, ::Type{T}) where {T}
+    records = get!(() -> Memo{T}(), task_local_storage(), (sensitivity, Memo{T}, call_count().depth))::Memo{T}
+    if records.epoch != call_epoch()
+        records.head, records.count = 1, 0
+    end
+    records
+end
 
 """
     claim!(memo, n, m, len) -> k
@@ -301,19 +355,22 @@ end
 Return what the generated code calls for each Julia function of `functions`,
 which are all those of one generated function. An integration whose
 sensitivities are also integrated becomes `Ahead`. The integration of those
-sensitivities becomes `Remembered`. Every other function maps to itself.
+sensitivities becomes `Remembered`. Every other function maps to itself, or to
+a `NestedCall` when there are such pairs.
 """
 function call_sites(functions)
     present = IdDict{Any,Bool}(f => true for f in functions)
     paired(f) = f isa Integration && f.sensitivity[] !== nothing && haskey(present, f.sensitivity[])
     ahead(f) = paired(f) ? Ahead(f, f.sensitivity[], ahead(f.sensitivity[])) : f
     targets = IdDict{Any,Bool}(f.sensitivity[] => true for f in functions if paired(f))
-    IdDict{Any,Any}(f => (haskey(targets, f) ? Remembered(f, ahead(f)) : ahead(f)) for f in functions)
+    other(f) = isempty(targets) ? f : NestedCall(f)
+    IdDict{Any,Any}(f => (haskey(targets, f) ? Remembered(f, ahead(f)) : paired(f) ? ahead(f) : other(f)) for f in functions)
 end
 Base.show(io::IO, i::Integration) = print(io, "the integrator \"", i.name, "\"")
 
 # The objects of an integration in a source file. The pairs of integrations are made again
 # as they are, and each solver from its own parts.
+writable(n::NestedCall) = n.f isa Base.Function || writable(n.f)
 writable(::Union{Integration,Ahead,Remembered,RightSide,ExternalCall,NewtonCall,GridAdjoint}) = true
 codegen_path(writer::SourceWriter, name::Symbol) = Expr(:., module_path(writer, @__MODULE__), QuoteNode(name))
 
@@ -331,6 +388,7 @@ object_source(writer::SourceWriter, a::Ahead) =
     :($(codegen_path(writer, :Ahead))($(source(writer, a.state)), $(source(writer, a.sensitivity)), $(source(writer, a.run))))
 object_source(writer::SourceWriter, r::Remembered) =
     :($(codegen_path(writer, :Remembered))($(source(writer, r.sensitivity)), $(source(writer, r.run))))
+object_source(writer::SourceWriter, n::NestedCall) = :($(codegen_path(writer, :NestedCall))($(source(writer, n.f))))
 object_source(writer::SourceWriter, e::ExternalCall) =
     :($(codegen_path(writer, :ExternalCall))($(e.name), $(e.library), $(value_source(writer, e.nnz_in)), $(value_source(writer, e.nnz_out))))
 object_source(writer::SourceWriter, s::NewtonCall) =
@@ -455,8 +513,9 @@ integration can start on the surface. With `exact`, the results do not depend
 on `tf`.
 
 With more than one element of `"zero"`, the result `"ie"` follows `te`: for
-each event, the place of the element that changed its sign, from 1. When two
-elements change their sign at the same time, the first one counts.
+each event, the place of the element that changed its sign, from 1. Elements
+that change their sign at the same time are successive events at that time, in
+the order of their computed times, and of the elements when those are equal.
 
 # Arguments
 - `make_solver`: that of `ode_integrator` with free times.
@@ -464,9 +523,11 @@ elements change their sign at the same time, the first one counts.
   and the event function `zero!((out,), (u, q, (t,)))` with `k` elements, for
   `n` states and `m` parameters. It returns the Julia function
   `(z0, x0, p, t0, tf) -> (te, i)`, without `p` when the model has none, where
-  `i` is the place of the element that changed its sign. `z0` is a guess that
-  the function does not use. When no event comes before `tf`, the function
-  throws, or with `exact = false` returns `(tf, 0)`.
+  `i` is the place of the element that changed its sign. The second element of
+  `z0` is the place of the event at `t0`, or 0. When no event comes before `tf`, the function
+  throws, or with `exact = false` returns `(tf, 0)`. With `k > 1`, a third
+  result is a whole number that names what the search keeps for the search that starts at
+  this event, and `z0` has it as its third element.
 - `mass`: that of `ode_integrator`. `rhs!` then carries it, and the algebraic states
   of `x0` are a guess.
 
@@ -516,7 +577,7 @@ function ode_event(name::AbstractString, dae, make_solver, make_event; adjoint::
     right_side = RightSide(emitted(model), mass, algebraic_slope(Front.densify(dae["ode"]), x, p, t, mass))
     find = switching == 0 ? make_event(right_side, emitted(surface), n, m, k) : make_event(right_side, emitted(surface), n, m, k, switching)
 
-    x0, t0, tf, z = Front.MX.sym("x0", n), Front.MX.sym("t0"), Front.MX.sym("tf"), Front.MX.sym("z", 2)
+    x0, t0, tf, z = Front.MX.sym("x0", n), Front.MX.sym("t0"), Front.MX.sym("tf"), Front.MX.sym("z", k > 1 ? 3 : 2)
     q = has_p ? [Front.MX.sym("p", m)] : Front.MX[]
     # The place `i` of the element that changed its sign selects it: one_hot(i) has a 1 in row i, and zeros for i = 0.
     one_hot(i) = vertcat([casadi.eq(i, Front.MX(Float64(j))) for j in 1:k])
@@ -524,14 +585,17 @@ function ode_event(name::AbstractString, dae, make_solver, make_event; adjoint::
     at_time = arc(x0, q..., t0, te)
     value = surface(has_quad ? at_time[1] : at_time, has_p ? q[1] : Front.MX(0, 1), te)
     chosen = k == 1 ? value : Front.dot(one_hot(place), value)
-    # The unknowns are the time and the place. The place is the root of i - round(i), which no
-    # input moves, so CasADi gives it no derivatives; a missing event is the root of te - tf.
-    residual = vertcat([exact && switching == 0 ? chosen : casadi.if_else(casadi.eq(place, Front.MX(0.0)), te - tf, chosen), place - casadi.floor(place + Front.MX(0.5))])
+    # The unknowns are the time and the place, and with several elements the number that the next search needs.
+    # The place and the number are roots of i - round(i), which no input moves, so CasADi gives them no
+    # derivatives; a missing event is the root of te - tf.
+    whole(i) = i - casadi.floor(i + Front.MX(0.5))
+    residual = vertcat([exact && switching == 0 ? chosen : casadi.if_else(casadi.eq(place, Front.MX(0.0)), te - tf, chosen), (whole(z[i]) for i in 2:size(z, 1))...])
     # Inline, so that the calls of the integrator are at the top level of the graph of the user.
     residual_function = Front.Function(derived_name(name, "_zero"), [z, x0, q..., t0, tf], [residual], Dict("always_inline" => true))
     event_time = implicit_function(derived_name(name, "_time"), residual_function, find)
     jump = haskey(dae, "transition") ? Front.Function("transition", [x, p, t], [Front.densify(dae["transition"])]) : nothing
     state, start, times, places = x0, t0, Front.MX[], Front.MX[]
+    previous = fill(Front.MX(0.0), size(z, 1) - 1)
     sums = Front.MX[]
     function advance(to)
         result = arc(state, q..., start, to)
@@ -546,8 +610,9 @@ function ode_event(name::AbstractString, dae, make_solver, make_event; adjoint::
     end
     for _ in 1:events
         # Loop invariant: `state` at the time `start` follows the events of `times`, each with its jump, and `places` holds their places.
-        # The guess carries the place of the event at `start`, so that the search does not find it again.
-        found = event_time(vertcat([tf, isempty(places) ? Front.MX(0.0) : places[end]]), state, q..., start, tf)
+        # The guess carries the results of the search that found the event at `start`, so that the search does not find it again.
+        found = event_time(vertcat([tf, previous...]), state, q..., start, tf)
+        previous = [found[i] for i in 2:size(z, 1)]
         push!(times, found[1])
         push!(places, found[2])
         advance(times[end])

@@ -169,6 +169,27 @@ end
     @test SciMLBase.solve(free, ipopt()).u ≈ [1.0, 1.0] rtol = 1e-9
 end
 
+@testset "integer unknowns" begin
+    # The problem of an Opti object takes the domain of each variable.
+    opti = CasADiCodegen.Opti()
+    x, y, z = CasADiCodegen.variable(opti), CasADiCodegen.variable(opti, 2), CasADiCodegen.variable(opti)
+    CasADiCodegen.minimize(opti, (x - 1.4)^2 + casadi.sumsqr(y - 0.4) + z^2)
+    @test SciMLBase.OptimizationProblem(opti).int === nothing
+    casadi.set_domain(opti, y, "integer")
+    @test SciMLBase.OptimizationProblem(opti).int == [false, true, true, false]
+    @test SciMLBase.OptimizationProblem(opti; int = [true, false, false, false]).int == [true, false, false, false]
+    # The problem of a solver takes its option `discrete`.
+    v = MX.sym("v", 2)
+    nlp = Dict("x" => v, "f" => casadi.sumsqr(v - 1.4))
+    mixed = casadi.nlpsol("mixed", "bonmin", nlp, Dict("discrete" => [true, false]))
+    @test SciMLBase.OptimizationProblem(mixed, [0.0, 0.0]).int == [true, false]
+    @test SciMLBase.OptimizationProblem(mixed, [0.0, 0.0]; int = [false, true]).int == [false, true]
+    @test SciMLBase.OptimizationProblem(casadi.nlpsol("real", "ipopt", nlp), [0.0, 0.0]).int === nothing
+    # A SciML solver in the place of the solver would solve the problem with real unknowns.
+    inside = CasADiCodegen.Function("inside", [], [solved(mixed; x0 = MX(casadi.DM([0.0, 0.0])))["x"]])
+    @test_throws "integer unknowns" native(inside; solvers = SOLVERS)
+end
+
 # The extension for OptimizationBase.jl gives a solver the lag_h(h, x, σ, μ[, p]) of a SciML function of
 # this package. The objective q1 x1² + q2 x2² - 2 x1 - 2 x2 has a Hessian that depends on q; on the line
 # x1 + x2 = 2 its least value is at x = 2 w / (w1 + w2) with w = 1 ./ q, and without the constraint at w.
