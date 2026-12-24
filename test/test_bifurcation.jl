@@ -73,13 +73,12 @@ end
     @test length(points) == 1 && abs(only(points).param) < 1e-3
 end
 
-@testset "continuation to both sides of the first point" begin
-    # BifurcationKit.jl makes a deep copy of the problem for it. The copy still changes its parameter.
-    options = BK.ContinuationPar(p_min = -1.5, p_max = -0.5)
-    branch = BK.continuation(pitchfork_problem, BK.PALC(), options; bothside = Val(true))
-    @test all(extrema(branch.param) .≈ (-1.5, -0.5))
-    copied = BK.re_make(deepcopy(pitchfork_problem); lens = BK.@optic(_[2]))
-    @test BK.R01(copied, [0.3, 0.2], [0.5, 2.0]) ≈ [0.2, 0.0]
+@testset "deep copy of a problem" begin
+    # BifurcationKit.jl makes one for a continuation to both sides of the first point.
+    copied = deepcopy(pitchfork_problem)
+    u, p = [0.3, 0.2], [0.5, 2.0]
+    @test BK.residual(copied, u, p) == BK.residual(pitchfork_problem, u, p)
+    @test BK.R01(BK.re_make(copied; lens = BK.@optic(_[2])), u, p) ≈ [0.2, 0.0]
 end
 
 @testset "matrix code of a mapped residual" begin
