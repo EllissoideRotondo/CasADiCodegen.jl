@@ -322,6 +322,19 @@ end
     @test hasmethod(Front._catcheck, Tuple{Any,Any})
 end
 
+@testset "a DM as a Julia matrix" begin
+    # The methods of CasADiNative.jl 0.2 return a null pointer, so the replacement is checked before a call.
+    for f in (casadi.full, casadi.sparse)
+        @test parentmodule(which(f, Tuple{DM})) === CasADiCodegen.Codegen
+    end
+    if all(f -> parentmodule(which(f, Tuple{DM})) === CasADiCodegen.Codegen, (casadi.full, casadi.sparse))
+        d = DM(casadi.triplet(casadi.Sparsity, 2, 3, [0, 1, 1], [0, 0, 2]), DM([1.0, 0.0, 3.0]))
+        @test casadi.full(d)::Matrix{Float64} == [1.0 0 0; 0 0 3]
+        @test casadi.sparse(d)::SparseMatrixCSC{Float64,Int} == [1.0 0 0; 0 0 3] && nnz(casadi.sparse(d)) == 3
+        @test casadi.full(DM(1.5)) == fill(1.5, 1, 1) && size(casadi.full(DM(0, 2))) == size(casadi.sparse(DM(0, 2))) == (0, 2)
+    end
+end
+
 @testset "block-triangular form of a sparsity pattern" begin
     # Rows are equations, columns unknowns: unknowns 3 and 1 form a loop, 4 needs 3, and 2 needs 4.
     rows, cols = [3, 3, 1, 1, 0, 0, 2, 2], [2, 0, 2, 0, 2, 3, 3, 1]

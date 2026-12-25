@@ -143,7 +143,7 @@ const CASADI_VERSION = "3.8.2"
 function __init__()
     found = casadi.CasadiMeta.version()
     found == CASADI_VERSION || @warn "CasADiCodegen.jl reads the internals of CasADi $CASADI_VERSION, and CasADi $found is loaded; generated code may be wrong or refused. Pin CasADiNative.jl to a version with CasADi $CASADI_VERSION."
-    nothing
+    Codegen.remove_null_methods()
 end
 
 include("precompile.jl")

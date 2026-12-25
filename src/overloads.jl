@@ -260,3 +260,27 @@ its element type, or a `DM`.
 vertcat(parts::AbstractVector) = isempty(parts) ? empty_matrix(parts) : casadi._vertcat(collect(parts))
 horzcat(parts::AbstractVector) = isempty(parts) ? empty_matrix(parts) : casadi._horzcat(collect(parts))
 empty_matrix(parts) = (eltype(parts) <: CasadiMatrix ? eltype(parts) : casadi.DM)(0, 0)
+
+# `casadi.full(d)` and `casadi.sparse(d)` of a `DM` return a null pointer in CasADiNative.jl 0.2,
+# which ends the Julia process when it is used. A module cannot overwrite a method while it is
+# precompiled, so the methods here have a wider signature, and `__init__` removes the two
+# methods of CasADi that hide them. `NullMethod` has no values; it makes the signature wider.
+struct NullMethod
+    NullMethod() = error("this type has no values")
+end
+casadi.full(d::Union{casadi.DM,NullMethod}) = Matrix{Float64}(d)
+casadi.sparse(d::Union{casadi.DM,NullMethod}) = sparse_matrix(d)
+
+# The extension for SparseArrays.jl has the method for a `DM`.
+sparse_matrix(d) = throw(ArgumentError("casadi.sparse gives a SparseMatrixCSC; load SparseArrays.jl first, or use Matrix(d)"))
+
+"Remove the methods of `casadi.full` and `casadi.sparse` for a `DM` that return a null pointer."
+function remove_null_methods()
+    # While another package is precompiled, the methods of a loaded module stay as they are.
+    ccall(:jl_generating_output, Cint, ()) == 0 || return nothing
+    for f in (casadi.full, casadi.sparse)
+        method = which(f, Tuple{casadi.DM})
+        method.module === casadi && Base.delete_method(method)
+    end
+    nothing
+end

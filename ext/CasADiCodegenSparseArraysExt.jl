@@ -38,6 +38,13 @@ function SparseArrays.SparseMatrixCSC(sparsity::CasADiCodegen.casadi.Sparsity)
     SparseArrays.SparseMatrixCSC(nrow, ncol, colptr, rowval, zeros(length(rowval)))
 end
 
+# The value of `casadi.sparse(d)`, with the stored entries of `d`.
+function CasADiCodegen.Codegen.sparse_matrix(d::CasADiCodegen.DM)
+    A = SparseArrays.SparseMatrixCSC(CasADiCodegen.casadi.sparsity(d))
+    copyto!(SparseArrays.nonzeros(A), CasADiCodegen.casadi.nonzeros(d))
+    A
+end
+
 """
     take_pattern!(A::SparseMatrixCSC, colptr, rowval) -> A
 
