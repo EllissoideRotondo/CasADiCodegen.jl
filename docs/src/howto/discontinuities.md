@@ -29,11 +29,14 @@ which spoils those of order 2 and higher.
     | the index of `conditional`                | `:Switch`                                    | jump                      |
     | the index of an element, CasADi's `low`   | `:OP_GETNONZEROS_PARAM`, `:OP_LOW`           | jump                      |
     | `==`, `!=` on a maximum or a minimum      | `:OP_EQ`, `:OP_NE`                           | jump                      |
+    | `atan2(y, x)`, at `y = 0` with `x < 0`    | `:OP_ATAN2`                                  | jump                      |
     | the derivative of a `linear` interpolant  | `:LinearInterpolant`                         | jump                      |
+    | the derivative of a B-spline of degree 1  | `:OP_BSPLINE`                                | jump                      |
     | `abs`                                     | `:OP_FABS`                                   | kink                      |
     | `fmin`, `fmax`, also as `min`, `max`      | `:OP_FMIN`, `:OP_FMAX`                       | kink                      |
     | MX `norm_1`, `norm_inf`, `mmin`, `mmax`   | `:OP_NORM1`, `:OP_NORMINF`, `:OP_MMIN`, `:OP_MMAX` | kink                |
     | a `linear` interpolant                    | `:LinearInterpolant`                         | kink                      |
+    | a B-spline of degree 1                    | `:OP_BSPLINE`, `:BSplineInterpolant`         | kink                      |
 
     Other tests `==` and `!=` do not count, and an index that is a comparison or a `floor`
     counts once, at that operation. The codes of matrix operations appear only
@@ -63,8 +66,8 @@ in_x, in_p
 ```
 
 The scan cannot see into a Julia callback or an external function, and it warns without
-need for an `if_else` whose branches agree at the surface or for the guard of a removable
-singularity.
+need for an `if_else` whose branches agree at the surface, for the guard of a removable
+singularity, or for an angle of `atan2` that is used only in its sine and cosine.
 
 A finite difference of the generated code tests a model, since the adaptive step resolves
 the switch. Here the Jacobian misses the jump by a quantity of order 1:

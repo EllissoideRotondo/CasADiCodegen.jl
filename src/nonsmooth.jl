@@ -9,13 +9,14 @@ The operations that switch at a surface of their operand, with the kind of the s
 `:jump` of the value, which spoils the first derivatives of a flow through it, or `:kink`
 of the slope, which spoils the derivatives of order 2 and higher. `OP_COPYSIGN` is apart
 (see `record_switch!`), as are an equality test, which switches at a surface only when an
-operand is an extremum, and the reads and writes at a computed index. The logical operations
-and `OP_IF_ELSE_ZERO` combine comparisons that are counted already.
+operand is an extremum, the reads and writes at a computed index, and a B-spline (see
+`spline_kind`). The logical operations and `OP_IF_ELSE_ZERO` combine comparisons that are
+counted already.
 """
 const NONSMOOTH = Dict{Symbol,Symbol}(
     :OP_LT => :jump, :OP_LE => :jump, :OP_SIGN => :jump,
     :OP_FLOOR => :jump, :OP_CEIL => :jump, :OP_FMOD => :jump, :OP_REMAINDER => :jump,
-    :OP_FABS => :kink, :OP_FMIN => :kink, :OP_FMAX => :kink, :OP_LOW => :jump,
+    :OP_FABS => :kink, :OP_FMIN => :kink, :OP_FMAX => :kink, :OP_LOW => :jump, :OP_ATAN2 => :jump,
     :OP_NORM1 => :kink, :OP_NORMINF => :kink, :OP_MMIN => :kink, :OP_MMAX => :kink)
 
 "One switching surface: the operation, its kind, and the inputs of the scanned function on which its operand depends."
@@ -34,11 +35,13 @@ end
 What the scan knows of a value: the inputs of the scanned function on which it depends, and
 its marks. `WHOLE` marks a value that is a whole number at each point: a truth, a floor, or a
 sum of such values. Its jumps are counted where it is made, so an index that is `WHOLE` does
-not count again. `EXTREMUM` marks the result of a maximum or a minimum.
+not count again. `EXTREMUM` marks the result of a maximum or a minimum. `DISABLED` marks a
+value that depends on the inputs through a function whose options `is_diff_in` or
+`is_diff_out` disable that derivative.
 """
 const Known = @NamedTuple{inputs::BitSet, marks::UInt8}
 
-const WHOLE, EXTREMUM = 0x01, 0x02
+const WHOLE, EXTREMUM, DISABLED = 0x01, 0x02, 0x04
 
 const WHOLE_RESULTS = (:OP_LT, :OP_LE, :OP_EQ, :OP_NE, :OP_AND, :OP_OR, :OP_NOT, :OP_SIGN, :OP_FLOOR, :OP_CEIL, :OP_LOW, :OP_FIND)
 const WHOLE_ARITHMETIC = (:OP_ADD, :OP_SUB, :OP_MUL, :OP_NEG, :OP_TWICE, :OP_SQ, :OP_FABS, :OP_FMIN, :OP_FMAX, :OP_MMIN, :OP_MMAX, :OP_IF_ELSE_ZERO)
@@ -46,16 +49,77 @@ const EXTREMA = (:OP_FMIN, :OP_FMAX, :OP_MMIN, :OP_MMAX, :OP_NORMINF)
 
 whole(v::Known) = v.marks & WHOLE != 0
 extremum(v::Known) = v.marks & EXTREMUM != 0
+disabled(v::Known) = v.marks & DISABLED != 0
+"The mark `DISABLED` when one of the values `parts` has it."
+disabled_mark(parts) = any(disabled, parts) ? DISABLED : 0x00
 constant_value(values) = Known((NO_INPUTS, all(isinteger, values) ? WHOLE : 0x00))
 
 "The value whose parts are `parts`, such as the nonzeros of a result."
-joined_value(parts) = Known((joined([p.inputs for p in parts]), (all(whole, parts) ? WHOLE : 0x00) | (any(extremum, parts) ? EXTREMUM : 0x00)))
+joined_value(parts) = Known((joined([p.inputs for p in parts]), (all(whole, parts) ? WHOLE : 0x00) | (any(extremum, parts) ? EXTREMUM : 0x00) | disabled_mark(parts)))
 
 "The value of the operation `op` on `operands`."
 function operation_value(op::Symbol, operands::Vector{Known})
     op in TRUTH_PRESERVING && return joined_value(operands)
     is_whole = op in WHOLE_RESULTS || (op in WHOLE_ARITHMETIC && all(whole, operands))
-    Known((joined([v.inputs for v in operands]), (is_whole ? WHOLE : 0x00) | (op in EXTREMA ? EXTREMUM : 0x00)))
+    Known((joined([v.inputs for v in operands]), (is_whole ? WHOLE : 0x00) | (op in EXTREMA ? EXTREMUM : 0x00) | disabled_mark(operands)))
+end
+
+"""
+    spline_kind(data) -> :jump, :kink or nothing
+
+The switch of the B-spline with the tables `data` (see `bspline_data`) at the knots inside its
+grid. At a knot that occurs `m` times, a spline of degree `d` has `d - m` continuous
+derivatives: the value jumps for `m > d`, and the slope for `m = d`. The ends of the grid do
+not count.
+"""
+function spline_kind(data)
+    is_zero_spline(data) && return nothing
+    smoothness = map(1:data.n) do d
+        knots, degree = data.knots[data.offsets[d]+1:data.offsets[d+1]], data.degrees[d]
+        inside = filter(t -> knots[degree+1] < t < knots[end-degree], knots)
+        isempty(inside) ? typemax(Int) : degree - maximum(t -> count(==(t), inside), inside)
+    end
+    least = minimum(smoothness)
+    least < 0 ? :jump : least == 0 ? :kink : nothing
+end
+
+"""
+    interpolant_kind(f) -> :jump, :kink or nothing
+
+The switch of the interpolant `f` of the class `BSplineInterpolant` (see `spline_kind`). The C
+code of one with the option `inline` has no table of knots. Its slope along one axis is then
+compared at two points of each interval of the grid: a slope that is constant on each interval
+and differs between two of them belongs to a spline of degree 1.
+"""
+function interpolant_kind(f::casadi.Function)
+    source = c_source(f)
+    c_call(source, "nd_boor_eval") === nothing || return spline_kind(bspline_data(source))
+    bytes = serial_bytes(f)
+    points, offsets = Float64.(serial_value(bytes, "Interpolant::grid")), Int.(serial_value(bytes, "Interpolant::offset"))
+    grid = [points[offsets[d]+1:offsets[d+1]] for d in 1:length(offsets)-1]
+    x = [MX.sym("x$i", casadi.sparsity_in(f, i)) for i in 0:casadi.n_in(f)-1]
+    slope = casadi.Function("slope", x, [Front.densify(casadi.jacobian(f(x...), x[1]))])
+    # Values that are an argument are those of a function that is not linear on any axis.
+    others = [casadi.DM(casadi.sparsity_in(f, i), casadi.DM([sin(0.7 * k^2) for k in 1:casadi.nnz_in(f, i)])) for i in 1:casadi.n_in(f)-1]
+    centers = [0.63 * first(g) + 0.37 * last(g) for g in grid]
+    function along(d, t)
+        point = copy(centers)
+        point[d] = t
+        J = slope(casadi.DM(repeat(point, casadi.nnz_in(f, 0) ÷ length(grid))), others...)
+        Vector{Float64}(casadi.nonzeros(J[:, d]))
+    end
+    same(a, b, size) = LinearAlgebra.norm(a - b, Inf) <= 1e-9 * size
+    has_kink = any(eachindex(grid)) do d
+        g, slopes = grid[d], Vector{Float64}[]
+        for k in 1:length(g)-1
+            left, right = along(d, 0.75 * g[k] + 0.25 * g[k+1]), along(d, 0.25 * g[k] + 0.75 * g[k+1])
+            same(left, right, max(LinearAlgebra.norm(left, Inf), LinearAlgebra.norm(right, Inf))) || return false
+            push!(slopes, left)
+        end
+        size = maximum(s -> LinearAlgebra.norm(s, Inf), slopes)
+        !all(s -> same(s, slopes[1], size), slopes)
+    end
+    has_kink ? :kink : nothing
 end
 
 "Add to `found` the switching surfaces of the operation `op` on `operands`."
@@ -131,6 +195,9 @@ const TRUTHS = (:OP_LT, :OP_LE, :OP_EQ, :OP_NE, :OP_AND, :OP_OR, :OP_NOT)
 Add to `found` the switching surfaces of a call of the function `g` with the values
 `arguments`, one per argument, and return the value of each result. `cache` holds the result
 of each pair of a function and its arguments, so that repeated calls are read once.
+
+A value that depends on an input through a derivative that the options of `g` disable gets
+the mark `DISABLED`.
 """
 function scan_function!(found::Vector{Switching}, g::casadi.Function, arguments::Vector{Known}, cache::Dict{Any,Any})
     key = (casadi.__hash__(g), arguments)
@@ -139,6 +206,8 @@ function scan_function!(found::Vector{Switching}, g::casadi.Function, arguments:
         append!(found, inner)
         return results
     end
+    marked(v, enabled) = enabled || isempty(v.inputs) ? v : Known((v.inputs, v.marks | DISABLED))
+    arguments = Known[marked(v, casadi.is_diff_in(g, i - 1)) for (i, v) in enumerate(arguments)]
     inner = Switching[]
     class = casadi.class_name(g)
     results = if casadi.is_a(g, "SXFunction")
@@ -154,7 +223,7 @@ function scan_function!(found::Vector{Switching}, g::casadi.Function, arguments:
         outcomes = [scan_function!(inner, b, arguments[2:end], cache) for b in branches]
         map(1:casadi.n_out(g)) do j
             value = joined_value([o[j] for o in outcomes])
-            Known((joined([index.inputs, value.inputs]), value.marks))
+            Known((joined([index.inputs, value.inputs]), value.marks | disabled_mark((index,))))
         end
     elseif class in ("Map", "ThreadMap", "OmpMap")
         scan_function!(inner, casadi.info(g)["f"]::casadi.Function, arguments, cache)
@@ -162,8 +231,13 @@ function scan_function!(found::Vector{Switching}, g::casadi.Function, arguments:
         # The derivative of a piecewise linear interpolant is constant on each piece.
         class in ("LinearInterpolant", "LinearInterpolantJac") && !isempty(arguments[1].inputs) &&
             push!(inner, (op = :LinearInterpolant, kind = class == "LinearInterpolant" ? :kink : :jump, inputs = arguments[1].inputs))
-        fill(Known((joined([v.inputs for v in arguments]), 0x00)), casadi.n_out(g))
+        if class == "BSplineInterpolant" && !isempty(arguments[1].inputs)
+            kind = interpolant_kind(g)
+            kind === nothing || push!(inner, (op = :BSplineInterpolant, kind = kind, inputs = arguments[1].inputs))
+        end
+        fill(Known((joined([v.inputs for v in arguments]), disabled_mark(arguments))), casadi.n_out(g))
     end
+    results = Known[marked(v, casadi.is_diff_out(g, j - 1)) for (j, v) in enumerate(results)]
     cache[key] = (inner, results)
     append!(found, inner)
     results
@@ -230,9 +304,13 @@ function scan_matrix!(found::Vector{Switching}, g::casadi.Function, arguments::V
             if op === :OP_CALL
                 callee = casadi.which_function(casadi.instruction_MX(g, k))
                 called = length(operands) == casadi.n_in(callee) ? scan_function!(found, callee, operands, cache) :
-                         fill(Known((joined([v.inputs for v in operands]), 0x00)), length(o))
+                         fill(Known((joined([v.inputs for v in operands]), disabled_mark(operands))), length(o))
                 foreach(((j, s),) -> s >= 0 && (work[s] = called[j]), enumerate(o))
             else
+                if op === :OP_BSPLINE && !isempty(operands[1].inputs)
+                    kind = spline_kind(bspline_data(node_source(casadi.instruction_MX(g, k), i)))
+                    kind === nothing || push!(found, (op = op, kind = kind, inputs = operands[1].inputs))
+                end
                 record_switch!(found, op, operands)
                 value = operation_value(op, operands)
                 foreach(s -> s >= 0 && (work[s] = value), o)
@@ -273,11 +351,17 @@ jump of the value or a kink of the slope.
     - a jump of the value: `<` and `>` (both `:OP_LT`), `<=` and `>=` (`:OP_LE`), `sign`,
       `floor`, `ceil`, `fmod`, `remainder`, the sign operand of `copysign` (`:OP_COPYSIGN`),
       CasADi's `low`, the index of `conditional` (`:Switch`), the index of an element
-      (`:OP_GETNONZEROS_PARAM`), an equality test on a maximum or a minimum, and the
-      derivative of a `linear` interpolant (`:LinearInterpolant`);
+      (`:OP_GETNONZEROS_PARAM`), an equality test on a maximum or a minimum, `atan2` on the
+      negative half of the axis of its second operand (`:OP_ATAN2`), the derivative of a
+      `linear` interpolant (`:LinearInterpolant`), and a B-spline of degree 0, such as the
+      derivative of one of degree 1 (`:OP_BSPLINE`);
     - a kink of the slope: `abs` (`:OP_FABS`), `fmin`, `fmax`, the magnitude operand of
-      `copysign`, the MX `norm_1`, `norm_inf`, `mmin` and `mmax`, and a `linear`
-      interpolant (`:LinearInterpolant`).
+      `copysign`, the MX `norm_1`, `norm_inf`, `mmin` and `mmax`, a `linear`
+      interpolant (`:LinearInterpolant`), and a B-spline of degree 1 (`:OP_BSPLINE`, or
+      `:BSplineInterpolant` for an interpolant).
+
+    A knot inside the grid that occurs `m` times makes a kink of a B-spline of degree `m` and
+    a jump of one of a smaller degree. The ends of the grid are not counted.
 
     Other equality tests and logical operations are not counted. An `if_else`, a
     `conditional` or an element index that is a comparison or a `floor` counts once, there.
@@ -381,7 +465,7 @@ function check_nonsmooth(label::AbstractString, f::casadi.Function, states, time
         (any_kink ? " (at a kink, only derivatives of order 2 and higher)." : ".") :
         "Values and first derivatives are right, but derivatives of order 2 and higher by the initial state and the parameters miss the terms of the switching time."
     message = "$label switches on $(on_state ? "the state" : "the time and the parameters"): $(join(parts, "; ")). $consequence $remedy " *
-              "A switch whose branches agree at the surface, such as the guard of a removable singularity, is reported too."
+              "A switch whose branches agree at the surface, such as the guard of a removable singularity or `sin(atan2(y, x))`, is reported too."
     nonsmooth === :error && throw(ArgumentError(message))
     @warn message
     nothing

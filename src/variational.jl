@@ -9,12 +9,33 @@ derivatives of its first result by the argument `i`, which the message calls `ar
 default "the state" for 0 and "the parameters" for 1.
 CasADi takes such a derivative as zero in the call of an MX function, without an error. The
 message starts with `label` and ends with `remedy`. A result in whose graph the argument does
-not occur has the derivative zero with the option too, so it is accepted.
+not occur has the derivative zero with the option too, so it is accepted. A function that `f`
+calls disables a derivative in the same way when its own argument depends on the argument `i`.
 """
 function check_differentiable(label, f::casadi.Function, i::Int; argument = i == 0 ? "the state" : "the parameters", remedy = "")
     @requires casadi.is_diff_in(f, i) || !occurs(f, i) "$label: the option `is_diff_in` of \"$(casadi.name(f))\" disables the derivatives by $argument$remedy"
     @requires casadi.is_diff_out(f, 0) "$label: the option `is_diff_out` of \"$(casadi.name(f))\" disables the derivatives of its first result$remedy"
+    @requires !first(disabled_results(f, i)) "$label: the options `is_diff_in` and `is_diff_out` of a function that \"$(casadi.name(f))\" calls ($(disabled_callees(f))) disable the derivatives by $argument$remedy"
 end
+
+"""
+    disabled_results(f, i) -> Vector{Bool}
+
+For each result of `f`, whether it depends on the argument `i` through a function, `f` or one
+that it calls, whose options disable that derivative.
+"""
+function disabled_results(f::casadi.Function, i::Int)
+    # The scan of the graph is only for a function that has such an option or calls one that has it.
+    any(has_disabled, (f, casadi.find_functions(f)...)) || return falses(casadi.n_out(f))
+    arguments = [Known((k == i ? BitSet(1) : NO_INPUTS, 0x00)) for k in 0:casadi.n_in(f)-1]
+    map(disabled, scan_function!(Switching[], f, arguments, Dict{Any,Any}()))
+end
+
+"Whether the options of `g` disable the derivatives by an argument or of a result."
+has_disabled(g::casadi.Function) = !all(i -> casadi.is_diff_in(g, i), 0:casadi.n_in(g)-1) || !all(o -> casadi.is_diff_out(g, o), 0:casadi.n_out(g)-1)
+
+"The names of the functions that `f` calls whose options disable a derivative."
+disabled_callees(f::casadi.Function) = join(unique("\"$(casadi.name(g))\"" for g in casadi.find_functions(f) if has_disabled(g)), ", ")
 
 """
     occurs(f, i) -> Bool
@@ -96,7 +117,8 @@ Throws an `ArgumentError` if `f` has another number of arguments or results, if 
 or parameters are not a dense vector, if the state is empty, if the time does not have one
 element, if the result does not have the size of the state, if `order` is not 1 or 2, if
 `parameters = true` for a function without parameters, or if the CasADi options
-`is_diff_in` and `is_diff_out` of `f` disable a derivative that the equations need.
+`is_diff_in` and `is_diff_out` of `f`, or of a function that it calls, disable a derivative
+that the equations need.
 
 # Examples
 ```jldoctest

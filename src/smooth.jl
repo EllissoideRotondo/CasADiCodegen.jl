@@ -250,6 +250,8 @@ function kept_operation!(op::Symbol, flags::Vector{UInt8}, s::Smoothing)
         @requires !any(soft, interest) "smoothed: $op of a smoothed value$(all(truth, interest) ? "" : " that is not a condition"); the value is never exactly 0 or an integer, so the switch would move. Write the test on the switching function itself."
         any(selected, interest) && push!(s.kept, op)
     end
+    # A smoothed operand does not move these switches.
+    op in (:OP_ATAN2, :OP_BSPLINE) && any(selected, flags) && push!(s.kept, op)
     index_flags = view(flags, index_operands(op, length(flags)))
     any(selected, index_flags) && push!(s.kept, op)
     @requires !any(soft, index_flags) "smoothed: an element index of $op is a smoothed value, which is not an integer, so another element would be used. Choose between the elements with `if_else`."
@@ -460,6 +462,7 @@ function smooth_call(node::MX, flags::Vector{UInt8}, width::MX, s::Smoothing; ar
             @requires !soft(flags[1]) "smoothed: the point of the interpolant \"$(casadi.name(callee))\" is a smoothed value"
             selected(flags[1]) && push!(s.kept, :LinearInterpolant)
         end
+        class == "BSplineInterpolant" && selected(flags[1]) && push!(s.kept, :BSplineInterpolant)
         nothing, fill(union_flag, n)
     end
 end
@@ -561,7 +564,7 @@ switch on other inputs is kept.
 | `if_else(c, a, b)` without short circuit | `c a + (1 - c) b`                              |
 | `sign`, `abs`, `fmin`, `fmax`, `copysign` | `smooth_sign`, `smooth_abs`, `smooth_min`, `smooth_max`, `smooth_abs(a) smooth_sign(b)` |
 | MX `norm_1`, `norm_inf`, `mmin`, `mmax` | the sum or a fold of the smooth forms           |
-| `==`, `!=`, `floor`, `ceil`, `fmod`, `remainder`, the index of `conditional`, a `linear` interpolant | kept |
+| `==`, `!=`, `floor`, `ceil`, `fmod`, `remainder`, the index of `conditional`, `atan2`, a `linear` interpolant, a B-spline | kept |
 
 A value that the graph shares stays shared, and a call of an SX or MX function, also inside
 `map` or a switch, becomes a call of its transform. A Julia callback, an external function

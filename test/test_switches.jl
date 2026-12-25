@@ -456,6 +456,16 @@ end
     @test [casadi.is_diff_in(g, i) for i in 0:2] == [true, false, true]
 end
 
+@testset "smoothed keeps atan2 and a B-spline, $T" for T in (SX, MX)
+    x = T.sym("x")
+    g = CasADiCodegen.smoothed(CasadiFunction("f", [x], [atan(abs(x), -1 + 0 * x)]))
+    @test only(dense_values(g(2.0, 1e-9))) ≈ atan(2.0, -1.0)
+    T === MX || return
+    spline = casadi.interpolant("spline", "bspline", [collect(0.0:3.0)], [0.0, 1.0, 4.0, 2.0], Dict("degree" => [1]))
+    h = CasADiCodegen.smoothed(CasadiFunction("h", [x], [abs(x) + spline(x)]))
+    @test only(dense_values(h(1.5, 1e-9))) ≈ 4.0
+end
+
 @testset "nonsmooth_operations: calls of SX functions, indices and derivatives" begin
     counts(r, v; kwargs...) = CasADiCodegen.nonsmooth_operations(CasadiFunction("f", [v], [r]); kwargs...)
     kinds(r, v) = [(s.op, s.kind) for s in CasADiCodegen.Codegen.nonsmooth_findings(CasadiFunction("f", [v], [r]))]
@@ -476,6 +486,17 @@ end
     lut = casadi.interpolant("lut", "linear", [[0.0, 1.0, 2.0]], [0.0, 1.0, 4.0])
     @test kinds(casadi.jacobian(lut(x), x), x) == [(:LinearInterpolant, :jump)]
     @test any(==(:jump) ∘ last, kinds(casadi.jacobian(casadi.mmax(vcat(x, 1)), x), x))
+    # Bug: the branch cut of atan2 and the knots of a B-spline of degree 1 gave no finding.
+    @test kinds(atan(X[1], X[2]), X) == [(:OP_ATAN2, :jump)]
+    @test kinds(atan(s, 2.0), s) == [(:OP_ATAN2, :jump)]
+    line(degree) = casadi.bspline(x, MX(casadi.DM([0.0, 1.0, 4.0, 2.0, 3.0])), [[zeros(degree); collect(range(0.0, 1.0, 6 - degree)); ones(degree)]], [degree], 1)
+    @test kinds(line(1), x) == [(:OP_BSPLINE, :kink)]
+    @test kinds(casadi.jacobian(line(1), x), x) == [(:OP_BSPLINE, :jump)]
+    @test isempty(kinds(line(2), x)) && kinds(casadi.jacobian(line(2), x), x) == [(:OP_BSPLINE, :kink)]
+    for inline in (false, true), degree in 1:3
+        spline = casadi.interpolant("spline", "bspline", [collect(0.0:5.0)], [0.0, 1.0, 4.0, 2.0, 1.0, 3.0], Dict("degree" => [degree], "inline" => inline))
+        @test kinds(spline(x), x) == (degree == 1 ? [(:BSplineInterpolant, :kink)] : [])
+    end
     # A condition that is an element of a vector counts once.
     chosen = casadi.if_else((X > 0)[1], X[1], 2 * X[1], true)
     @test counts(chosen, X; expand = false) == [:OP_LT => 1]

@@ -88,3 +88,20 @@ end
     @test_throws "is_diff_in" variational(f; parameters = true)
     @test ending(variational(f), [3.0], [2.0], 0.5).stm[1] ≈ exp(1)
 end
+
+# Bug: CasADi takes the derivative through such a call as zero, and the result had it without an error.
+@testset "disabled derivatives of a called function" begin
+    x, p = MX.sym("x"), MX.sym("p")
+    called(option, values) = CasadiFunction("called", [x, p], [p * x], Dict(option => values, "never_inline" => true))
+    outer(inner, a, b) = CasadiFunction("outer", [x, p], [inner(a, b) + x])
+    @test_throws "\"called\"" variational(outer(called("is_diff_in", [false, true]), x, p))
+    @test_throws "\"called\"" variational(outer(called("is_diff_out", [false]), x, p))
+    by_state = outer(called("is_diff_in", [true, false]), x, p)
+    @test_throws "by the parameters" variational(by_state; parameters = true)
+    @test ending(variational(by_state), [3.0], [2.0], 0.5).stm[1] ≈ exp(1.5)
+    # The disabled argument does not depend on the state.
+    @test ending(variational(outer(called("is_diff_in", [false, true]), p, p)), [3.0], [2.0], 0.5).stm[1] ≈ exp(0.5)
+    # Two levels of calls.
+    middle = CasadiFunction("middle", [x, p], [2 * called("is_diff_in", [false, true])(x, p)], Dict("never_inline" => true))
+    @test_throws "\"called\"" variational(outer(middle, x, p))
+end

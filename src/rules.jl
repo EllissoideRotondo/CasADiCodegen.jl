@@ -60,8 +60,8 @@ end
 """
     check_all_differentiable(f)
 
-Throw an `ArgumentError` if the option `is_diff_in` or `is_diff_out` of `f` disables the
-derivatives by an argument or of a result. CasADi takes such a derivative as zero, without
+Throw an `ArgumentError` if the option `is_diff_in` or `is_diff_out` of `f`, or of a function
+that it calls, disables the derivatives by an argument or of a result. CasADi takes such a derivative as zero, without
 an error.
 """
 function check_all_differentiable(f::casadi.Function)
@@ -71,6 +71,9 @@ function check_all_differentiable(f::casadi.Function)
     end
     for o in 0:casadi.n_out(f)-1
         @requires casadi.is_diff_out(f, o) "$rules: the option `is_diff_out` disables the derivatives of \"$(casadi.name_out(f, o))\""
+    end
+    for i in 0:casadi.n_in(f)-1
+        @requires !any(disabled_results(f, i)) "$rules: the options `is_diff_in` and `is_diff_out` of a function that it calls ($(disabled_callees(f))) disable the derivatives by \"$(casadi.name_in(f, i))\""
     end
 end
 
