@@ -145,3 +145,16 @@ end
     # The Jacobian is zero at the guess, whose residual is [-1, -3].
     @test_throws "a singular Jacobian" g([zeros(2)], ([0.0, 0.0], [1.0]))
 end
+
+# Bug: the partials of the root were NaN, without an error.
+@testset "dual numbers at a root with a singular Jacobian" begin
+    z, p, a, b = MX.sym("z"), MX.sym("p"), MX.sym("a"), MX.sym("b")
+    for residual in (z^2 - p, z^2 - p * z)
+        R = casadi.rootfinder("R", "newton", CasADiCodegen.Function("r", [z, p], [residual]))
+        g = build_function(CasADiCodegen.Function("f", [a, b], [R(a, b)]); nonzeros = true, expression = Val{false}, expand = false)
+        root(t) = only(only(g([zeros(typeof(t), 1)], ([zero(t)], [t]))))
+        @test root(0.0) == 0.0
+        @test_throws "a singular Jacobian" ForwardDiff.derivative(root, 0.0)
+        @test_throws "a singular Jacobian" ForwardDiff.derivative(t -> ForwardDiff.derivative(root, t), 0.0)
+    end
+end
