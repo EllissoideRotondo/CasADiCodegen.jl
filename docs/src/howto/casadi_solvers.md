@@ -81,7 +81,10 @@ the package generates code for them.
   that distance do not balance the gradient of the objective, it looks for further active
   bounds up to the distance ``10^{-3} \max(1, |\mathrm{bound}|)``. A bound whose multiplier
   is near the tolerance of the solver can stay undetected, so give the solver a tight
-  tolerance when the code uses the multipliers or the derivatives. When the gradients of
+  tolerance when the code uses the multipliers or the derivatives. An unknown whose
+  solution is smaller than that tolerance cannot be told from one at a bound of zero, so
+  scale the unknowns to a size near 1. The solver warns when it stops at a point where the
+  multipliers do not balance the gradient. When the gradients of
   the active bounds are linearly dependent, the multipliers are not unique; the result is
   one valid set, with zeros for the bounds that it does not need. The solver uses dense matrices
   and ignores the initial guesses of the multipliers and the options of the CasADi

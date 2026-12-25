@@ -118,6 +118,37 @@ end
     @test extension.multipliers_at(slope, [1.0 - 1e-5], [1.0 - 1e-4], [Inf], Float64[], Float64[]) == ([0.0], Float64[])
 end
 
+# Bug: the tolerances were absolute, so an active bound of a small objective counted as not active.
+@testset "a small objective" begin
+    v, w, s = MX.sym("v", 2), MX.sym("w"), MX.sym("s")
+    solver = casadi.nlpsol("small", "ipopt", Dict("x" => v, "p" => vcat(w, s), "f" => s * ((v[1] - w)^2 + (v[2] - 1)^2)))
+    r = solved(solver; x0 = MX(casadi.DM([0.5, 0.5])), p = vcat(w, s), lbx = vcat(MX(0.0), MX(-Inf)))
+    f = CasADiCodegen.Function("f", [w, s], [r["lam_x"], casadi.densify(casadi.jacobian(r["x"], w))])
+    g = native(f; solvers = SOLVERS)
+    for size in (1.0, 1e-8, 1e-9)
+        lam, by_w = evaluated(g, f, [[-1.0], [size]])
+        @test lam[1] / size ≈ -2.0 rtol = 1e-2
+        @test by_w == [0.0, 0.0]
+        lam, by_w = evaluated(g, f, [[2.0], [size]])
+        @test lam == [0.0, 0.0] && by_w ≈ [1.0, 0.0]
+    end
+end
+
+# Bug: a solver that stopped before the solution gave its multipliers without a warning.
+@testset "a point that is not a solution" begin
+    extension = Base.get_extension(CasADiCodegen, :CasADiCodegenSciMLBaseExt)
+    slope(size) = x -> (size * (x .- 1.0), zeros(0), zeros(0, 1))
+    at(x, size) = extension.multipliers_at(slope(size), [x], [-Inf], [Inf], Float64[], Float64[]; size, name = "early")
+    for size in (1e-8, 1.0, 1e8)
+        @test_logs (:warn, r"\"early\" stopped at a point that is not a solution") at(0.5, size)
+        @test_logs at(1.0 - 1e-5, size)
+    end
+    sizes(x0, x, size) = extension.objective_size(slope(size), [x0], [x])
+    @test sizes(0.0, 1.0, 1e-8) ≈ 1e-8
+    @test sizes(1.0 - 1e-4, 1.0, 1e-8) ≈ 1e-8 rtol = 1e-6
+    @test sizes(1.0, 1.0, 1e-8) == 1.0
+end
+
 @testset "multipliers from the active bounds" begin
     multipliers = Base.get_extension(CasADiCodegen, :CasADiCodegenSciMLBaseExt).multipliers
     J, none = zeros(0, 2), Float64[]

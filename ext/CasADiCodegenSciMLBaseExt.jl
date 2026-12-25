@@ -3403,6 +3403,8 @@ const ACTIVE_TOLERANCES = (1e-6, 1e-5, 1e-4, 1e-3)
 const STATIONARITY_TOLERANCE = 1e-6
 "The least size of the multiplier of an active bound, relative to the gradient of the objective when that is more than 1."
 const MULTIPLIER_TOLERANCE = 1e-8
+"The residual of the equation of the multipliers, relative to the size of the objective, above which a solver warns."
+const UNRELIABLE_RESIDUAL = 1e-3
 
 """
     OptimizationSolver
@@ -3454,13 +3456,14 @@ end
 active_sides(values, lower, upper, tolerance) = Union{Nothing,Int}[active_side(v, l, u, tolerance) for (v, l, u) in zip(values, lower, upper)]
 
 """
-    multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg, tolerance = ACTIVE_TOLERANCES[1]) -> (lam_x, lam_g)
+    multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg, tolerance = ACTIVE_TOLERANCES[1], scale = 1.0) -> (lam_x, lam_g)
 
 Return the multipliers of the bounds of the unknowns and of the constraints at the solution
 `x` of an optimization problem. The objective has the `gradient`, and the constraints have
 the values `g` and the Jacobian `J`. The multipliers have the signs of CasADi:
 `gradient + J' lam_g + lam_x = 0`, and a multiplier is positive at an upper bound and
-negative at a lower bound. `tolerance` is that of `active_side`.
+negative at a lower bound. `tolerance` is that of `active_side`. A term is zero to rounding
+when it is at most `MULTIPLIER_TOLERANCE` times the larger of `scale` and the gradient.
 
 The multiplier of a bound that is not active is exactly zero, because CasADi reads the
 active bounds from the signs of the multipliers when it differentiates the solution. The
@@ -3472,11 +3475,11 @@ When the gradients of the active bounds depend on each other, the multipliers ar
 unique, and the result is one solution, with zeros for the bounds that it does not need, equal bounds
 included.
 """
-function multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg, tolerance = ACTIVE_TOLERANCES[1])
+function multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg, tolerance = ACTIVE_TOLERANCES[1], scale = 1.0)
     nx, ng = length(x), length(g)
     sides = [active_sides(x, lbx, ubx, tolerance); active_sides(g, lbg, ubg, tolerance)]
     active = findall(!isnothing, sides)
-    least = MULTIPLIER_TOLERANCE * max(1.0, LinearAlgebra.norm(gradient, Inf))
+    least = MULTIPLIER_TOLERANCE * max(scale, LinearAlgebra.norm(gradient, Inf))
     columns = [Matrix(1.0LinearAlgebra.I, nx, nx) J'][:, active]
     lam = zeros(nx + ng)
     lam[active] = signed_least_squares(columns, -gradient, Int[sides[k] for k in active], least)
@@ -3568,7 +3571,7 @@ function signed_unit_least_squares(A::Matrix{Float64}, b::Vector{Float64}, signs
 end
 
 """
-    multipliers_at(derivatives, x, lbx, ubx, lbg, ubg) -> (lam_x, lam_g)
+    multipliers_at(derivatives, x, lbx, ubx, lbg, ubg; size = 1.0, name = nothing) -> (lam_x, lam_g)
 
 Return the `multipliers` at the solution `x`, where `derivatives(x)` gives the gradient of
 the objective, the values of the constraints and their Jacobian.
@@ -3580,13 +3583,17 @@ residual, and the function tries the bounds within each larger distance. It take
 derivatives at the nearest point where those bounds are reached: a bound that is only
 near the solution has a multiplier of the wrong sign there, and does not count. When no
 distance reduces the residual to a tenth, the solver stopped before it reached a
-solution, and the result is that of the first distance.
+solution, and the result is that of the first distance. The solver `name` then warns if the
+residual is more than `UNRELIABLE_RESIDUAL` times the larger of `size` and the gradient.
+
+`size` is the size of the gradient of the objective away from the solution (see
+`objective_size`). The tolerances are relative to it when it is less than 1.
 """
-function multipliers_at(derivatives, x, lbx, ubx, lbg, ubg)
-    nx = length(x)
+function multipliers_at(derivatives, x, lbx, ubx, lbg, ubg; size = 1.0, name = nothing)
+    nx, scale = length(x), min(1.0, size)
     gradient, g, J = derivatives(x)
-    residual(lam, gradient, J) = LinearAlgebra.norm(gradient + J' * lam[2] + lam[1], Inf) / max(1.0, LinearAlgebra.norm(gradient, Inf))
-    found = multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg)
+    residual(lam, gradient, J) = LinearAlgebra.norm(gradient + J' * lam[2] + lam[1], Inf) / max(scale, LinearAlgebra.norm(gradient, Inf))
+    found = multipliers(gradient, J, x, lbx, ubx, g, lbg, ubg, ACTIVE_TOLERANCES[1], scale)
     limit = residual(found, gradient, J)
     limit <= STATIONARITY_TOLERANCE && return found
     for tolerance in ACTIVE_TOLERANCES[2:end]
@@ -3598,10 +3605,29 @@ function multipliers_at(derivatives, x, lbx, ubx, lbg, ubg)
         gaps = [(sides[k] == 1 ? upper[k] : lower[k]) - values[k] for k in active]
         moved = x + LinearAlgebra.pinv([Matrix(1.0LinearAlgebra.I, nx, nx); J][active, :]) * gaps
         there, g_there, J_there = derivatives(moved)
-        candidate = multipliers(there, J_there, moved, lbx, ubx, g_there, lbg, ubg)
+        candidate = multipliers(there, J_there, moved, lbx, ubx, g_there, lbg, ubg, ACTIVE_TOLERANCES[1], scale)
         residual(candidate, there, J_there) <= max(STATIONARITY_TOLERANCE, limit / 10) && return candidate
     end
+    slope = LinearAlgebra.norm(gradient, Inf)
+    left = limit * max(scale, slope) / max(size, slope)
+    name === nothing || left <= UNRELIABLE_RESIDUAL ||
+        @warn "solver \"$name\" stopped at a point that is not a solution: the multipliers leave $(round(left; sigdigits = 2)) of the gradient of the objective. The multipliers and the derivatives of the result are not reliable. Give the solver a tighter tolerance, or scale an objective whose values are small."
     found
+end
+
+"""
+    objective_size(derivatives, x0, x) -> Float64
+
+The size of the gradient of an objective, from the first guess `x0` and the solution `x` of a
+solver: the largest of its norms at the two points and of its change per distance between them.
+The size is 1 when the points are too near each other to tell, or when the gradient is zero.
+"""
+function objective_size(derivatives, x0, x)
+    distance = LinearAlgebra.norm(x - x0, Inf)
+    distance > 1e-8 * max(1.0, LinearAlgebra.norm(x, Inf)) || return 1.0
+    first_gradient, gradient = first(derivatives(x0)), first(derivatives(x))
+    size = max(LinearAlgebra.norm(first_gradient, Inf), LinearAlgebra.norm(gradient, Inf), LinearAlgebra.norm(gradient - first_gradient, Inf) / distance)
+    isfinite(size) && size > 0 ? size : 1.0
 end
 
 function (s::OptimizationSolver)(x0, p, lbx, ubx, lbg, ubg)
@@ -3627,7 +3653,7 @@ function (s::OptimizationSolver)(x0, p, lbx, ubx, lbg, ubg)
         ng == 0 || (f.cons(g, x, parameters); f.cons_j(J, x, parameters))
         gradient, g, J
     end
-    lam_x, lam_g = multipliers_at(derivatives, x, lbx, ubx, lbg, ubg)
+    lam_x, lam_g = multipliers_at(derivatives, x, lbx, ubx, lbg, ubg; size = objective_size(derivatives, Vector{Float64}(x0), x), name = s.name)
     x, lam_x, lam_g
 end
 
