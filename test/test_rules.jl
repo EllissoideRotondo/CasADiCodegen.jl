@@ -72,6 +72,11 @@ end
             @test_throws message frule((NoTangent(), [1.0, 0.0], [0.0, 0.0]), g, [1.0, 2.0], [3.0, 4.0])
         end
     end
+    # Bug: the option of a function that the function calls was not read.
+    x, p = MX.sym("x"), MX.sym("p")
+    inner = CasadiFunction("inner", [x, p], [x * p], Dict("is_diff_in" => [true, false], "never_inline" => true))
+    g = CasADiCodegen.differentiable(CasadiFunction("outer", [x, p], [inner(x, p) + p]))
+    @test_throws "(\"inner\") disable the derivatives by" rrule(g, 2.0, 3.0)[2](1.0)
 end
 
 @testset "a cotangent has the shape and the structure of its argument" begin
