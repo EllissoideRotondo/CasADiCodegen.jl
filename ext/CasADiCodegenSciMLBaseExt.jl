@@ -3399,12 +3399,12 @@ How near a bound a value must be for the bound to count as active, relative to t
 later distances count only when the first one does not explain the gradient (see `multipliers_at`).
 """
 const ACTIVE_TOLERANCES = (1e-6, 1e-5, 1e-4, 1e-3)
-"The largest residual of the equation of the multipliers at a solution, relative to the gradient of the objective when that is more than 1."
+"The largest residual of the equation of the multipliers at a solution, relative to the gradient or the size of the objective (see `multipliers_at`)."
 const STATIONARITY_TOLERANCE = 1e-6
-"The least size of the multiplier of an active bound, relative to the gradient of the objective when that is more than 1."
+"The least size of the multiplier of an active bound, relative to the gradient or the size of the objective (see `multipliers_at`)."
 const MULTIPLIER_TOLERANCE = 1e-8
 "The residual of the equation of the multipliers, relative to the size of the objective, above which a solver warns."
-const UNRELIABLE_RESIDUAL = 1e-3
+const UNRELIABLE_RESIDUAL = 1e-2
 
 """
     OptimizationSolver
@@ -3586,8 +3586,9 @@ distance reduces the residual to a tenth, the solver stopped before it reached a
 solution, and the result is that of the first distance. The solver `name` then warns if the
 residual is more than `UNRELIABLE_RESIDUAL` times the larger of `size` and the gradient.
 
-`size` is the size of the gradient of the objective away from the solution (see
-`objective_size`). The tolerances are relative to it when it is less than 1.
+`size` is the size of the gradient of the objective near the solution (see `objective_size`).
+The tolerances are relative to it when it is less than 1. The ratio of the residual and the
+size is an estimate of the distance to the solution, relative to the size of the unknowns.
 """
 function multipliers_at(derivatives, x, lbx, ubx, lbg, ubg; size = 1.0, name = nothing)
     nx, scale = length(x), min(1.0, size)
@@ -3616,17 +3617,31 @@ function multipliers_at(derivatives, x, lbx, ubx, lbg, ubg; size = 1.0, name = n
 end
 
 """
-    objective_size(derivatives, x0, x) -> Float64
+    objective_size(derivatives, x, lbx, ubx) -> Float64
 
-The size of the gradient of an objective, from the first guess `x0` and the solution `x` of a
-solver: the largest of its norms at the two points and of its change per distance between them.
-The size is 1 when the points are too near each other to tell, or when the gradient is zero.
+The size of the gradient of an objective near the point `x`: the norm at `x`, or the change of
+the gradient over a distance of the size of the unknowns when that is larger. The change comes
+from two points inside the bounds, at a hundredth of that distance. The size does not depend
+on the first guess of a solver. It is 1 when the gradient is zero or not finite, or when
+`derivatives` fails at the two points.
 """
-function objective_size(derivatives, x0, x)
-    distance = LinearAlgebra.norm(x - x0, Inf)
-    distance > 1e-8 * max(1.0, LinearAlgebra.norm(x, Inf)) || return 1.0
-    first_gradient, gradient = first(derivatives(x0)), first(derivatives(x))
-    size = max(LinearAlgebra.norm(first_gradient, Inf), LinearAlgebra.norm(gradient, Inf), LinearAlgebra.norm(gradient - first_gradient, Inf) / distance)
+function objective_size(derivatives, x, lbx, ubx)
+    gradient = first(derivatives(x))
+    unknowns = max(1.0, LinearAlgebra.norm(x, Inf))
+    size = LinearAlgebra.norm(gradient, Inf)
+    for weight in (cos, sin)
+        step = [0.01 * unknowns * weight(k) for k in eachindex(x)]
+        there = [lbx[k] <= x[k] + step[k] <= ubx[k] ? x[k] + step[k] : clamp(x[k] - step[k], lbx[k], ubx[k]) for k in eachindex(x)]
+        distance = LinearAlgebra.norm(there - x, Inf)
+        distance > 0 || continue
+        change = try
+            LinearAlgebra.norm(first(derivatives(there)) - gradient, Inf)
+        catch err
+            err isa InterruptException && rethrow()
+            return 1.0      # a solver inside the objective can fail away from the solution
+        end
+        size = max(size, change / distance * unknowns)
+    end
     isfinite(size) && size > 0 ? size : 1.0
 end
 
@@ -3653,7 +3668,7 @@ function (s::OptimizationSolver)(x0, p, lbx, ubx, lbg, ubg)
         ng == 0 || (f.cons(g, x, parameters); f.cons_j(J, x, parameters))
         gradient, g, J
     end
-    lam_x, lam_g = multipliers_at(derivatives, x, lbx, ubx, lbg, ubg; size = objective_size(derivatives, Vector{Float64}(x0), x), name = s.name)
+    lam_x, lam_g = multipliers_at(derivatives, x, lbx, ubx, lbg, ubg; size = objective_size(derivatives, x, lbx, ubx), name = s.name)
     x, lam_x, lam_g
 end
 

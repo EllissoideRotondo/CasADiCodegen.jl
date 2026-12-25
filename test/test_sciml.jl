@@ -671,8 +671,10 @@ end
     # parameter with its name (bug: the parameters of `vcat(s, w)` had no names).
     w, s, t = MX.sym("w", 12), MX.sym("s"), MX.sym("t")
     data = CasADiCodegen.Function("data", [MX.sym("y"), vcat(s, w), t], [s * casadi.interpolant("table", "linear", [collect(0.0:11.0)], 1)(t, w)])
-    problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(data), [0.0], (0.0, 11.0), [2.0; ones(12)])
+    problem = SciMLBase.ODEProblem(SciMLBase.ODEFunction(data; paramjac = false), [0.0], (0.0, 11.0), [2.0; ones(12)])
     @test problem.ps[:w] == ones(12) && problem.ps[:w_11] == 1.0 && problem.ps[:s] == 2.0
+    # Bug: CasADi has no derivative by the values of a `linear` interpolant, and `paramjac` had zeros for it.
+    @test_throws "(\"table\") disable the derivatives by the parameters; pass `paramjac = false`" SciMLBase.ODEFunction(data)
     # Bug: `remake` wrote the vector and then the former value of each element, in the order of a Dict.
     remade = SciMLBase.remake(problem; p = [:w => [zeros(11); 1.0]])
     @test remade.p == [2.0; zeros(11); 1.0] && isapprox(SciMLBase.solve(remade, Vern9(); tstops = [10.0]).u[end][1], 1.0; rtol = 1e-10)

@@ -37,11 +37,13 @@ its marks. `WHOLE` marks a value that is a whole number at each point: a truth, 
 sum of such values. Its jumps are counted where it is made, so an index that is `WHOLE` does
 not count again. `EXTREMUM` marks the result of a maximum or a minimum. `DISABLED` marks a
 value that depends on the inputs through a function whose options `is_diff_in` or
-`is_diff_out` disable that derivative.
+`is_diff_out` disable that derivative; an operation whose derivative is zero, such as a
+comparison, drops the mark. `CONSTANT_PART` marks an argument of a call that has no
+derivative by the inputs, although other elements of the matrix from which it comes have one.
 """
 const Known = @NamedTuple{inputs::BitSet, marks::UInt8}
 
-const WHOLE, EXTREMUM, DISABLED = 0x01, 0x02, 0x04
+const WHOLE, EXTREMUM, DISABLED, CONSTANT_PART = 0x01, 0x02, 0x04, 0x08
 
 const WHOLE_RESULTS = (:OP_LT, :OP_LE, :OP_EQ, :OP_NE, :OP_AND, :OP_OR, :OP_NOT, :OP_SIGN, :OP_FLOOR, :OP_CEIL, :OP_LOW, :OP_FIND)
 const WHOLE_ARITHMETIC = (:OP_ADD, :OP_SUB, :OP_MUL, :OP_NEG, :OP_TWICE, :OP_SQ, :OP_FABS, :OP_FMIN, :OP_FMAX, :OP_MMIN, :OP_MMAX, :OP_IF_ELSE_ZERO)
@@ -61,7 +63,10 @@ joined_value(parts) = Known((joined([p.inputs for p in parts]), (all(whole, part
 function operation_value(op::Symbol, operands::Vector{Known})
     op in TRUTH_PRESERVING && return joined_value(operands)
     is_whole = op in WHOLE_RESULTS || (op in WHOLE_ARITHMETIC && all(whole, operands))
-    Known((joined([v.inputs for v in operands]), (is_whole ? WHOLE : 0x00) | (op in EXTREMA ? EXTREMUM : 0x00) | disabled_mark(operands)))
+    # The derivative through a truth, a floor or an index is zero.
+    indices = index_operands(op, length(operands))
+    mark = op in WHOLE_RESULTS ? 0x00 : disabled_mark(v for (k, v) in enumerate(operands) if !(k in indices))
+    Known((joined([v.inputs for v in operands]), (is_whole ? WHOLE : 0x00) | (op in EXTREMA ? EXTREMUM : 0x00) | mark))
 end
 
 """
@@ -89,7 +94,8 @@ end
 The switch of the interpolant `f` of the class `BSplineInterpolant` (see `spline_kind`). The C
 code of one with the option `inline` has no table of knots. Its slope along one axis is then
 compared at two points of each interval of the grid: a slope that is constant on each interval
-and differs between two of them belongs to a spline of degree 1.
+and differs between two of them belongs to a spline of degree 1. The other coordinates are
+those of the grid point where the slope of the table along the axis changes the most.
 """
 function interpolant_kind(f::casadi.Function)
     source = c_source(f)
@@ -101,9 +107,19 @@ function interpolant_kind(f::casadi.Function)
     slope = casadi.Function("slope", x, [Front.densify(casadi.jacobian(f(x...), x[1]))])
     # Values that are an argument are those of a function that is not linear on any axis.
     others = [casadi.DM(casadi.sparsity_in(f, i), casadi.DM([sin(0.7 * k^2) for k in 1:casadi.nnz_in(f, i)])) for i in 1:casadi.n_in(f)-1]
-    centers = [0.63 * first(g) + 0.37 * last(g) for g in grid]
+    # Without values in the table (they are an argument), any line serves.
+    table = casadi.n_in(f) > 1 ? Float64[] : Float64.(serial_value(bytes, "Interpolant::values"))
+    function line(d)
+        n = length.(grid)
+        (isempty(table) || n[d] < 3) && return [0.63 * first(g) + 0.37 * last(g) for g in grid]
+        values = reshape(table, :, n...)
+        slopes = diff(values; dims = d + 1) ./ reshape(diff(grid[d]), ntuple(k -> k == d + 1 ? n[d] - 1 : 1, length(n) + 1))
+        place = argmax(abs.(diff(slopes; dims = d + 1)))
+        [k == d ? grid[k][1] : grid[k][place[k+1]] for k in eachindex(grid)]
+    end
+    lines = [line(d) for d in eachindex(grid)]
     function along(d, t)
-        point = copy(centers)
+        point = copy(lines[d])
         point[d] = t
         J = slope(casadi.DM(repeat(point, casadi.nnz_in(f, 0) ÷ length(grid))), others...)
         Vector{Float64}(casadi.nonzeros(J[:, d]))
@@ -206,7 +222,7 @@ function scan_function!(found::Vector{Switching}, g::casadi.Function, arguments:
         append!(found, inner)
         return results
     end
-    marked(v, enabled) = enabled || isempty(v.inputs) ? v : Known((v.inputs, v.marks | DISABLED))
+    marked(v, enabled) = enabled || isempty(v.inputs) || v.marks & CONSTANT_PART != 0 ? v : Known((v.inputs, v.marks | DISABLED))
     arguments = Known[marked(v, casadi.is_diff_in(g, i - 1)) for (i, v) in enumerate(arguments)]
     inner = Switching[]
     class = casadi.class_name(g)
@@ -223,7 +239,7 @@ function scan_function!(found::Vector{Switching}, g::casadi.Function, arguments:
         outcomes = [scan_function!(inner, b, arguments[2:end], cache) for b in branches]
         map(1:casadi.n_out(g)) do j
             value = joined_value([o[j] for o in outcomes])
-            Known((joined([index.inputs, value.inputs]), value.marks | disabled_mark((index,))))
+            Known((joined([index.inputs, value.inputs]), value.marks))
         end
     elseif class in ("Map", "ThreadMap", "OmpMap")
         scan_function!(inner, casadi.info(g)["f"]::casadi.Function, arguments, cache)
@@ -283,6 +299,10 @@ function nonzero_ranges(count, g::casadi.Function, n::Integer)
     [(j == 1 ? 1 : stops[j-1] + 1):stops[j] for j in 1:n]
 end
 
+"Whether an element of the expression `e` in the graph of `g` depends on an argument of `g` that has inputs in `arguments`."
+reads_input(e::MX, g::casadi.Function, arguments::Vector{Known}) =
+    any(((x, v),) -> !isempty(v.inputs) && casadi.depends_on(e, x), zip(casadi.mx_in(g), arguments))
+
 "Scan the instructions of the MX function `g`, one value per matrix (see `scan_function!`)."
 function scan_matrix!(found::Vector{Switching}, g::casadi.Function, arguments::Vector{Known}, cache::Dict{Any,Any})
     names = op_names()
@@ -302,7 +322,14 @@ function scan_matrix!(found::Vector{Switching}, g::casadi.Function, arguments::V
         else
             operands = Known[get(work, s, unknown) for s in i]
             if op === :OP_CALL
-                callee = casadi.which_function(casadi.instruction_MX(g, k))
+                node = casadi.instruction_MX(g, k)
+                callee = casadi.which_function(node)
+                if length(operands) == casadi.n_in(callee)
+                    for (j, v) in enumerate(operands)
+                        casadi.is_diff_in(callee, j - 1) || isempty(v.inputs) || disabled(v) || reads_input(casadi.dep(node, j - 1), g, arguments) ||
+                            (operands[j] = Known((v.inputs, v.marks | CONSTANT_PART)))
+                    end
+                end
                 called = length(operands) == casadi.n_in(callee) ? scan_function!(found, callee, operands, cache) :
                          fill(Known((joined([v.inputs for v in operands]), disabled_mark(operands))), length(o))
                 foreach(((j, s),) -> s >= 0 && (work[s] = called[j]), enumerate(o))

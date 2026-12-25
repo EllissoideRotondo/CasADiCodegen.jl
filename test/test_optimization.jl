@@ -142,11 +142,22 @@ end
     for size in (1e-8, 1.0, 1e8)
         @test_logs (:warn, r"\"early\" stopped at a point that is not a solution") at(0.5, size)
         @test_logs at(1.0 - 1e-5, size)
+        @test extension.objective_size(slope(size), [1.0], [-Inf], [Inf]) ≈ size rtol = 1e-6
+        @test extension.objective_size(slope(size), [1.0], [1.0], [1.0]) == 1.0
     end
-    sizes(x0, x, size) = extension.objective_size(slope(size), [x0], [x])
-    @test sizes(0.0, 1.0, 1e-8) ≈ 1e-8
-    @test sizes(1.0 - 1e-4, 1.0, 1e-8) ≈ 1e-8 rtol = 1e-6
-    @test sizes(1.0, 1.0, 1e-8) == 1.0
+    # A function that has no value away from the solution.
+    @test extension.objective_size(x -> x == [1.0] ? slope(1e-8)(x) : error("no root"), [1.0], [-Inf], [Inf]) == 1.0
+    # Ipopt accepts a first guess where the gradient is less than its tolerance, whatever the solution.
+    v, a, s = MX.sym("v"), MX.sym("a"), MX.sym("s")
+    solver = casadi.nlpsol("flat", "ipopt", Dict("x" => v, "p" => s, "f" => s * (v - 2)^2))
+    f = CasADiCodegen.Function("f", [a, s], [solved(solver; x0 = a, p = s)["lam_x"]])
+    g = native(f; solvers = Solvers(optimization = ipopt("tol" => 1e-8)))
+    @test_logs (:warn, r"\"flat\" stopped at a point that is not a solution") evaluated(g, f, [[0.5], [1e-10]])
+    # Large unknowns with a first guess near the solution, which is right to seven digits.
+    solver = casadi.nlpsol("large", "ipopt", Dict("x" => v, "p" => s, "f" => s * (v / 1e6 - 1)^2))
+    f = CasADiCodegen.Function("f", [a, s], [solved(solver; x0 = a, p = s)["lam_x"]])
+    g = native(f; solvers = Solvers(optimization = ipopt("tol" => 1e-8)))
+    @test_logs evaluated(g, f, [[1e6 + 1], [1e5]])
 end
 
 @testset "multipliers from the active bounds" begin

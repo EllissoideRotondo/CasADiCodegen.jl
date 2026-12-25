@@ -497,6 +497,13 @@ end
         spline = casadi.interpolant("spline", "bspline", [collect(0.0:5.0)], [0.0, 1.0, 4.0, 2.0, 1.0, 3.0], Dict("degree" => [degree], "inline" => inline))
         @test kinds(spline(x), x) == (degree == 1 ? [(:BSplineInterpolant, :kink)] : [])
     end
+    # A table that is flat except at one point.
+    bump = zeros(6, 6); bump[5, 5] = 1.0
+    X2 = MX.sym("X2", 2)
+    for inline in (false, true), (degree, found) in ([1, 1] => 1, [3, 1] => 1, [3, 3] => 0)
+        surface = casadi.interpolant("surface", "bspline", [collect(0.0:5.0), collect(0.0:5.0)], vec(bump), Dict("degree" => degree, "inline" => inline))
+        @test length(kinds(surface(X2), X2)) == found
+    end
     # A condition that is an element of a vector counts once.
     chosen = casadi.if_else((X > 0)[1], X[1], 2 * X[1], true)
     @test counts(chosen, X; expand = false) == [:OP_LT => 1]

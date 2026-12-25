@@ -48,7 +48,7 @@ only the values of dual numbers, so one more step for each order of derivatives 
 gives the partials of the root, also when the first guess is the root. A step that is not
 finite, from a singular Jacobian, ends the iteration as a failure. At a root with a
 singular Jacobian, `Float64` numbers give the root, as in CasADi, and dual numbers fail,
-because the root has no derivatives.
+because the root has no derivatives; with the option `error_on_fail` off they give NaN.
 """
 mutable struct NewtonCall{S,G}
     const name::String
@@ -151,8 +151,9 @@ newton_step!(m::NewtonWork{T,R,<:SparseLU}, s::NewtonCall) where {T,R} = (factor
 "Whether `x` is finite, and each partial of a dual number too."
 finite_parts(x::Union{AbstractFloat,Integer}) = isfinite(x)
 finite_parts(x::Tuple) = all(finite_parts, x)
-finite_parts(x::T) where {T<:Real} = isstructtype(T) ? all(k -> finite_parts(getfield(x, k)), 1:fieldcount(T)) : isfinite(x)
-finite_parts(x) = fieldcount(typeof(x)) == 0 || all(k -> finite_parts(getfield(x, k)), 1:fieldcount(typeof(x)))
+finite_parts(x::T) where {T} = finite_fields(x, Val(fieldcount(T)))
+finite_fields(x, ::Val{0}) = true
+finite_fields(x, ::Val{N}) where {N} = finite_fields(x, Val(N - 1)) && finite_parts(getfield(x, N))
 
 "The number of nested levels of dual numbers in the number type `T`: 0 for a plain number."
 derivative_order(::Type{<:Union{AbstractFloat,Integer}}) = 0
@@ -177,10 +178,11 @@ function (s::NewtonCall)(arguments::Vararg{Any,N}) where {N}
         abstol = largest(m.f)
         converged = converged || (s.abstol != Inf && abstol <= s.abstol)
         converged && corrections == 0 && break
-        residual_finite = all(finite_parts, m.f)
+        checked = converged && s.error_on_fail && all(finite_parts, m.f)
         newton_step!(m, s)
-        # After convergence the step gives the partials only. A residual that is not finite, from such an argument, passes through.
-        if converged ? residual_finite && !all(finite_parts, m.f) : !all(isfinite, m.f)
+        # After convergence the step gives the partials only. A residual that is not finite, from such an argument, passes
+        # through, and so do all partials without `error_on_fail`.
+        if converged ? checked && !all(finite_parts, m.f) : !all(isfinite, m.f)
             success = false
             break
         end

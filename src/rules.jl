@@ -61,8 +61,8 @@ end
     check_all_differentiable(f)
 
 Throw an `ArgumentError` if the option `is_diff_in` or `is_diff_out` of `f`, or of a function
-that it calls, disables the derivatives by an argument or of a result. CasADi takes such a derivative as zero, without
-an error.
+that it calls, disables the derivatives by an argument or of a result. CasADi takes such a
+derivative as zero, without an error.
 """
 function check_all_differentiable(f::casadi.Function)
     rules = "the rules of \"$(casadi.name(f))\""

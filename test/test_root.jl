@@ -149,12 +149,20 @@ end
 # Bug: the partials of the root were NaN, without an error.
 @testset "dual numbers at a root with a singular Jacobian" begin
     z, p, a, b = MX.sym("z"), MX.sym("p"), MX.sym("a"), MX.sym("b")
+    @test CasADiCodegen.Codegen.finite_parts(ForwardDiff.Dual(1.0, 2.0)) && !CasADiCodegen.Codegen.finite_parts(ForwardDiff.Dual(1.0, NaN))
+    duals = [ForwardDiff.Dual(ForwardDiff.Dual(1.0, 2.0), ForwardDiff.Dual(3.0, 4.0))]
+    all_finite(v) = all(CasADiCodegen.Codegen.finite_parts, v)
+    @test all_finite(duals) && (@allocated all_finite(duals)) == 0
     for residual in (z^2 - p, z^2 - p * z)
         R = casadi.rootfinder("R", "newton", CasADiCodegen.Function("r", [z, p], [residual]))
         g = build_function(CasADiCodegen.Function("f", [a, b], [R(a, b)]); nonzeros = true, expression = Val{false}, expand = false)
         root(t) = only(only(g([zeros(typeof(t), 1)], ([zero(t)], [t]))))
         @test root(0.0) == 0.0
         @test_throws "a singular Jacobian" ForwardDiff.derivative(root, 0.0)
+        # Without errors the partials show that the root has no derivatives.
+        R = casadi.rootfinder("R", "newton", CasADiCodegen.Function("r", [z, p], [residual]), Dict("error_on_fail" => false))
+        silent = build_function(CasADiCodegen.Function("f", [a, b], [R(a, b)]); nonzeros = true, expression = Val{false}, expand = false)
+        @test isnan(ForwardDiff.derivative(t -> only(only(silent([zeros(typeof(t), 1)], ([zero(t)], [t])))), 0.0))
         @test_throws "a singular Jacobian" ForwardDiff.derivative(t -> ForwardDiff.derivative(root, t), 0.0)
     end
 end

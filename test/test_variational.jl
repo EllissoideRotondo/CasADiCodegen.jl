@@ -101,6 +101,12 @@ end
     @test ending(variational(by_state), [3.0], [2.0], 0.5).stm[1] ≈ exp(1.5)
     # The disabled argument does not depend on the state.
     @test ending(variational(outer(called("is_diff_in", [false, true]), p, p)), [3.0], [2.0], 0.5).stm[1] ≈ exp(0.5)
+    # Bugs of the check: an element that does not depend on the state, in a matrix with others that do, and a comparison.
+    X = MX.sym("X", 2)
+    stacked = CasadiFunction("stacked", [X, p], [vcat(called("is_diff_in", [false, true])(2 * vcat(X, p)[3], X[1]), X[2])])
+    @test variational(stacked) isa CasADiCodegen.Codegen.Variational
+    guarded = CasadiFunction("guarded", [x, p], [casadi.if_else(called("is_diff_in", [false, false])(x, p) > 0, -x, -2x)])
+    @test ending(variational(guarded), [3.0], [2.0], 0.5).stm[1] ≈ exp(-0.5)
     # Two levels of calls.
     middle = CasadiFunction("middle", [x, p], [2 * called("is_diff_in", [false, true])(x, p)], Dict("never_inline" => true))
     @test_throws "\"called\"" variational(outer(middle, x, p))
