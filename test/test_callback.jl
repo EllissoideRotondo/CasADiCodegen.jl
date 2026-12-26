@@ -493,7 +493,7 @@ end
     # exp(D * M / D) = D * exp(M) / D, for the matrix `M` of ones with exp(M) = I + (e^3 - 1) / 3 * M.
     scales = [1.0, 1e-5, 1e-10]
     X = scales ./ scales'
-    expected = X .* (LinearAlgebra.I(3) .+ (exp(3) - 1) / 3)
+    expected = X .* (Matrix(LinearAlgebra.I, 3, 3) .+ (exp(3) - 1) / 3)
     A = MX.sym("A", 3, 3)
     out = emitted(CasadiFunction("f", [A], [CasADiCodegen.expm(A), casadi.densify(casadi.jtimes(casadi.vec(CasADiCodegen.expm(A)), casadi.vec(A), casadi.vec(A)))]),
                   [zeros(9), zeros(9)], (vec(X),))
