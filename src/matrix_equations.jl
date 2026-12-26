@@ -341,7 +341,7 @@ julia> f = CasadiFunction("f", [t], [Phi, jacobian(Phi, t)]);
 julia> g, g! = build_function(f; expression = Val{false});
 
 julia> g(3.0)
-([1.0 3.0; 0.0 1.0], [0.0; 0.0; 1.0; 0.0;;])
+([1.0 3.0; 0.0 1.0], [0.0, 0.0, 1.0, 0.0])
 ```
 """
 function expm(A::Union{MX,NumericMatrix}, t::Union{MX,DM,Real} = 1)
