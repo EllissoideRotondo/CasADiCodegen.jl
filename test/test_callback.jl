@@ -466,6 +466,31 @@ end
     @test all(isnan, out[1])
 end
 
+@testset "high derivatives of expm" begin
+    # A Padé approximant of a low degree has the right value here, but not the right high derivatives.
+    a = MX.sym("a")
+    derivatives = accumulate((y, _) -> jacobian(y, a), 1:7; init = CasADiCodegen.expm(a))
+    f = emitted_form(CasadiFunction("f", [a], [vcat(derivatives...)]))
+    for x in (0.0, 0.0107, 1.77, 4.7)
+        out = [zeros(7)]
+        f(out, ([x],))
+        @test out[1] ≈ fill(exp(x), 7) rtol = 1e-12
+    end
+end
+
+@testset "expm of a badly scaled matrix" begin
+    # exp(D * M / D) = D * exp(M) / D, for the matrix `M` of ones with exp(M) = I + (e^3 - 1) / 3 * M.
+    scales = [1.0, 1e-5, 1e-10]
+    X = scales ./ scales'
+    expected = X .* (LinearAlgebra.I(3) .+ (exp(3) - 1) / 3)
+    A = MX.sym("A", 3, 3)
+    out = emitted(CasadiFunction("f", [A], [CasADiCodegen.expm(A), casadi.densify(casadi.jtimes(casadi.vec(CasADiCodegen.expm(A)), casadi.vec(A), casadi.vec(A)))]),
+                  [zeros(9), zeros(9)], (vec(X),))
+    @test all(isapprox.(out[1], vec(expected); rtol = 1e-13))
+    # The derivative in the direction A is A * exp(A).
+    @test all(isapprox.(out[2], vec(X .* exp(3)); rtol = 1e-13))
+end
+
 @testset "expm of a matrix of numbers" begin
     t = MX.sym("t")
     A = [0.2 -1.0; 0.7 0.1]
@@ -516,6 +541,7 @@ end
     @test_throws "square matrix" CasADiCodegen.expm(MX.sym("b", 2, 3))
     @test_throws "scalar t" CasADiCodegen.expm(a, MX.sym("t", 2))
     @test_throws ArgumentError CasADiCodegen.dplesol(s, s)
+    @test_throws "at least one" CasADiCodegen.dplesol([], [])
     @test_throws "one V for each A" CasADiCodegen.dplesol([a], [a, a])
     @test_throws "one size" CasADiCodegen.dplesol(a, MX.sym("b", 3, 3))
     # No solution exists for A = 1.

@@ -107,7 +107,7 @@ and no error.
 function eliminate!(A::Matrix, b::VecOrMat)
     n = size(b, 1)
     @inbounds for k in 1:n
-        # Loop invariant: the columns before k are zero below the diagonal.
+        # Loop invariant: the columns before k are eliminated below the diagonal.
         pivot = k
         for i in k+1:n
             abs(A[i, k]) > abs(A[pivot, k]) && (pivot = i)
@@ -120,14 +120,15 @@ function eliminate!(A::Matrix, b::VecOrMat)
                 b[k, c], b[pivot, c] = b[pivot, c], b[k, c]
             end
         end
+        # The factors of the rows stay below the diagonal, so that both updates run along columns.
         for i in k+1:n
-            factor = A[i, k] / A[k, k]
-            for j in k+1:n
-                A[i, j] -= factor * A[k, j]
-            end
-            for c in axes(b, 2)
-                b[i, c] -= factor * b[k, c]
-            end
+            A[i, k] /= A[k, k]
+        end
+        for j in k+1:n, i in k+1:n
+            A[i, j] -= A[i, k] * A[k, j]
+        end
+        for c in axes(b, 2), i in k+1:n
+            b[i, c] -= A[i, k] * b[k, c]
         end
     end
     @inbounds for c in axes(b, 2), k in n:-1:1
