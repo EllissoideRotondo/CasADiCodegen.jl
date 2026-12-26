@@ -80,6 +80,13 @@ CasADiCodegen.callback(::Any, ::AbstractString, ::Tuple, ::Tuple)
 CasADiCodegen.callback(::Callback, ::AbstractString, ::AbstractDict)
 ```
 
+## Matrix exponential and Lyapunov equations
+
+```@docs
+CasADiCodegen.expm
+CasADiCodegen.dplesol
+```
+
 ## SciML solvers inside a model
 
 `integrator` and `rootfinder` come from the CasADi front end. With a solver name such

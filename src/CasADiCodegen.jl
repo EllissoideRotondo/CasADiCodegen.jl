@@ -45,7 +45,7 @@ CommonSolve.solve(A::Union{SX,MX,DM}, b, args...) = casadi.solve(A, b, args...)
 
 include("codegen.jl")
 
-using .Codegen: build_function, generate_julia, integrator, rootfinder, callback, instruction_histogram, nan_trace, differentiable, Solvers, Solver,
+using .Codegen: build_function, generate_julia, integrator, rootfinder, callback, expm, dplesol, instruction_histogram, nan_trace, differentiable, Solvers, Solver,
     Traced, traced, untraced, traced_function, block_triangular_form, linearization, linearization_function, reduce_index,
     initialization_problem, traced_problem, nonsmooth_operations, smooth_step, smooth_sign, smooth_abs, smooth_max, smooth_min,
     smoothed, natural_continuation, Variational, variational, variational_state, variational_parts
@@ -132,7 +132,7 @@ export build_function, generate_julia, variational, variational_parts, CasadiFun
 public Models, Traced, traced, untraced, traced_function, traced_problem, Solvers, Solver,
     linearization, linearization_function, block_triangular_form, reduce_index, nonsmooth_operations,
     smooth_step, smooth_sign, smooth_abs, smooth_max, smooth_min, smoothed, differentiable,
-    instruction_histogram, nan_trace, initialization_problem, natural_continuation
+    instruction_histogram, nan_trace, initialization_problem, natural_continuation, expm, dplesol
 
 "The version of CasADi whose serial form, C code and node data the readers of this package parse."
 const CASADI_VERSION = "3.8.2"

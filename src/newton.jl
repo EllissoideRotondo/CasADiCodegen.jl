@@ -99,12 +99,13 @@ end
     eliminate!(A, b) -> b
 
 Solve `A x = b` in-place by Gaussian elimination with partial pivoting: `b`
-becomes the solution and `A` is overwritten. `A` must be square with the size
+becomes the solution and `A` is overwritten. `b` is a vector, or a matrix with one
+right-hand side per column. `A` must be square with the rows
 of `b`; the body does not check it. A singular matrix gives non-finite numbers
 and no error.
 """
-function eliminate!(A::Matrix, b::Vector)
-    n = length(b)
+function eliminate!(A::Matrix, b::VecOrMat)
+    n = size(b, 1)
     @inbounds for k in 1:n
         # Loop invariant: the columns before k are zero below the diagonal.
         pivot = k
@@ -115,21 +116,25 @@ function eliminate!(A::Matrix, b::Vector)
             for j in k:n
                 A[k, j], A[pivot, j] = A[pivot, j], A[k, j]
             end
-            b[k], b[pivot] = b[pivot], b[k]
+            for c in axes(b, 2)
+                b[k, c], b[pivot, c] = b[pivot, c], b[k, c]
+            end
         end
         for i in k+1:n
             factor = A[i, k] / A[k, k]
             for j in k+1:n
                 A[i, j] -= factor * A[k, j]
             end
-            b[i] -= factor * b[k]
+            for c in axes(b, 2)
+                b[i, c] -= factor * b[k, c]
+            end
         end
     end
-    @inbounds for k in n:-1:1
+    @inbounds for c in axes(b, 2), k in n:-1:1
         for j in k+1:n
-            b[k] -= A[k, j] * b[j]
+            b[k, c] -= A[k, j] * b[j, c]
         end
-        b[k] /= A[k, k]
+        b[k, c] /= A[k, k]
     end
     b
 end

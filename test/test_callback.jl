@@ -409,3 +409,115 @@ end
     @test_throws "must return 1 results, got 2" call(false, [1.0, 2.0])
     @test_throws "result 1 must have the size (1, 1), got (2, 1)" call(false, [[1.0, 2.0]])
 end
+
+"The exponential of a small matrix as a Taylor series, for any number type."
+function series_exponential(A)
+    result = term = one(A)
+    for k in 1:40
+        term = term * A / k
+        result += term
+    end
+    result
+end
+
+"The solution of the periodic Lyapunov equations from the linear system for all elements of all matrices."
+function periodic_reference(As, Vs)
+    K, N = length(As), length(As[1])
+    T = promote_type(eltype(As[1]), eltype(Vs[1]))
+    system, right = Matrix{T}(LinearAlgebra.I, N * K, N * K), zeros(T, N * K)
+    for k in 1:K
+        next = mod1(k + 1, K)
+        system[(next-1)*N+1:next*N, (k-1)*N+1:k*N] .-= kron(As[k], As[k])
+        right[(next-1)*N+1:next*N] .= vec(Vs[k] + Vs[k]') ./ 2
+    end
+    system \ right
+end
+
+@testset "expm" begin
+    wave(n) = sin.((1:n) .* (1:n)' .+ 0.3)
+    # One size of matrix for each approximant and for the squarings.
+    for largest in (0.005, 0.1, 0.5, 1.5, 4.0, 60.0)
+        A = MX.sym("A", 3, 3)
+        X = largest * wave(3) / LinearAlgebra.opnorm(wave(3), 1)
+        @test emitted(CasadiFunction("f", [A], [CasADiCodegen.expm(A)]), [zeros(9)], (vec(X),))[1] ≈ vec(exp(X)) rtol = 1e-13
+    end
+    A, t = MX.sym("A", 3, 3), MX.sym("t")
+    z, point = [vec(A); t], [vec(wave(3)); 0.9]
+    weights = cos.(reshape(1.0:9, 3, 3))
+    Y = CasADiCodegen.expm(A, t)
+    scalar = casadi.dot(MX(DM(weights)), Y)
+    reference(z) = series_exponential(reshape(z[1:9], 3, 3) * z[10])
+    f = CasadiFunction("f", [A, t], [Y, jacobian(Y, z), gradient(scalar, z), hessian(scalar, z)[1]])
+    expected = (reference(point), ForwardDiff.jacobian(z -> vec(reference(z)), point), ForwardDiff.gradient(z -> sum(weights .* reference(z)), point),
+                ForwardDiff.hessian(z -> sum(weights .* reference(z)), point))
+    split_point = (point[1:9], point[10:10])
+    out = map(e -> zeros(length(e)), collect(expected))
+    emitted_form(f)(out, split_point)
+    @test all(splat((a, b) -> isapprox(a, vec(b); rtol = 1e-12)), zip(out, expected))
+    # The Julia function takes dual numbers, and the call allocates nothing after the first one.
+    values = emitted_form(CasadiFunction("v", [A, t], [Y]))
+    at(z) = (out = [similar(z, 9)]; values(out, (z[1:9], z[10:10])); out[1])
+    @test ForwardDiff.jacobian(at, point) ≈ expected[2]
+    out = [zeros(9)]
+    measure(g, out, arg) = @allocated g(out, arg)
+    measure(values, out, split_point)
+    @test measure(values, out, split_point) == 0
+    values(out, (fill(NaN, 9), [1.0]))
+    @test all(isnan, out[1])
+end
+
+@testset "expm of a matrix of numbers" begin
+    t = MX.sym("t")
+    A = [0.2 -1.0; 0.7 0.1]
+    weights = [1.0 2.0; -0.5 3.0]
+    Y = CasADiCodegen.expm(A, t)
+    slope = jacobian(vec(Y), t)
+    f = CasadiFunction("f", [t], [Y, slope, jacobian(slope, t), gradient(casadi.dot(MX(DM(weights)), Y), t)])
+    X = exp(0.9A)
+    out = emitted(f, [zeros(4), zeros(4), zeros(4), zeros(1)], ([0.9],))
+    @test all(splat(≈), zip(out, (vec(X), vec(A * X), vec(A * A * X), [sum(weights .* (A * X))])))
+    # Numbers alone give numbers.
+    @test Matrix(CasADiCodegen.expm(DM(A), 0.9)) ≈ X
+    # A source file holds the calls.
+    P = CasADiCodegen.dplesol(Y / 4, Matrix(1.0LinearAlgebra.I, 2, 2))
+    text = sprint(io -> generate_julia(CasadiFunction("f", [t], [Y, P]), io; module_name = :Gen))
+    src = Module(:MatrixSource)
+    Base.include_string(src, text)
+    out = [zeros(4), zeros(4)]
+    Base.invokelatest(src.Gen.f!, out, ([0.9],))
+    @test out[1] ≈ vec(X) && out[2] ≈ periodic_reference([X / 4], [[1.0 0.0; 0.0 1.0]])
+end
+
+@testset "dplesol with $K matrices of size $n" for (K, n) in ((1, 3), (2, 2))
+    As, Vs = [0.6 * sin.((1:n) .* (1:n)' .+ k) for k in 1:K], [cos.((1:n) .+ 2 * (1:n)' .+ k) for k in 1:K]
+    A, V = [MX.sym("A$k", n, n) for k in 1:K], [MX.sym("V$k", n, n) for k in 1:K]
+    joined(list) = reduce(vcat, map(vec, list))
+    P, z, point = joined(CasADiCodegen.dplesol(A, V)), joined([A; V]), joined([As; Vs])
+    weights = sin.(1.0:n^2*K)
+    scalar = casadi.dot(MX(DM(weights)), P)
+    f = CasadiFunction("f", [A; V], [P, jacobian(P, z), gradient(scalar, z), casadi.densify(hessian(scalar, z)[1])])
+    matrices(z) = [reshape(z[(k-1)*n^2+1:k*n^2], n, n) for k in 1:2K]
+    reference(z) = periodic_reference(matrices(z)[1:K], matrices(z)[K+1:2K])
+    expected = (reference(point), ForwardDiff.jacobian(reference, point), ForwardDiff.gradient(z -> weights' * reference(z), point),
+                ForwardDiff.hessian(z -> weights' * reference(z), point))
+    out = map(e -> zeros(length(e)), collect(expected))
+    emitted_form(f)(out, Tuple(map(vec, [As; Vs])))
+    @test all(splat((a, b) -> isapprox(a, vec(b); rtol = 1e-11)), zip(out, expected))
+    values = emitted_form(CasadiFunction("v", [A; V], [P]))
+    at(z) = (out = [similar(z, n^2 * K)]; values(out, Tuple(map(vec, matrices(z)))); out[1])
+    @test ForwardDiff.jacobian(at, point) ≈ expected[2]
+    # An unstable product has a solution, too.
+    @test at([4 .* joined(As); joined(Vs)]) ≈ periodic_reference(4 .* As, Vs)
+end
+
+@testset "wrong arguments of expm and dplesol are errors" begin
+    a, s = MX.sym("a", 2, 2), SX.sym("s", 2, 2)
+    @test_throws ArgumentError CasADiCodegen.expm(s)
+    @test_throws "square matrix" CasADiCodegen.expm(MX.sym("b", 2, 3))
+    @test_throws "scalar t" CasADiCodegen.expm(a, MX.sym("t", 2))
+    @test_throws ArgumentError CasADiCodegen.dplesol(s, s)
+    @test_throws "one V for each A" CasADiCodegen.dplesol([a], [a, a])
+    @test_throws "one size" CasADiCodegen.dplesol(a, MX.sym("b", 3, 3))
+    # No solution exists for A = 1.
+    @test !isfinite(Float64(CasADiCodegen.dplesol(1.0, 1.0)))
+end

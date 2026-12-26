@@ -10,6 +10,7 @@ module Codegen
 
 using RuntimeGeneratedFunctions: RuntimeGeneratedFunctions, RuntimeGeneratedFunction
 import LinearAlgebra
+using LinearAlgebra: mul!
 import NaNMath
 import SHA
 import SpecialFunctions
@@ -45,6 +46,7 @@ import CasADiNative as Front
 const casadi = Front.casadi
 const SX = casadi.SX
 const MX = casadi.MX
+const DM = casadi.DM
 
 include("contracts.jl")
 include("front_end.jl")
@@ -68,6 +70,7 @@ include("forms.jl")
 include("staged.jl")
 include("sparse_lu.jl")
 include("newton.jl")
+include("matrix_equations.jl")
 include("integrator.jl")
 include("switches.jl")
 include("rootfinder.jl")

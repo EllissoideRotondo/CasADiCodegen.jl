@@ -371,7 +371,7 @@ Base.show(io::IO, i::Integration) = print(io, "the integrator \"", i.name, "\"")
 # The objects of an integration in a source file. The pairs of integrations are made again
 # as they are, and each solver from its own parts.
 writable(n::NestedCall) = n.f isa Base.Function || writable(n.f)
-writable(::Union{Integration,Ahead,Remembered,RightSide,ExternalCall,BlazingSpline,NewtonCall,GridAdjoint}) = true
+writable(::Union{Integration,Ahead,Remembered,RightSide,ExternalCall,BlazingSpline,NewtonCall,GridAdjoint,MatrixExponential,PeriodicLyapunov}) = true
 codegen_path(writer::SourceWriter, name::Symbol) = Expr(:., module_path(writer, @__MODULE__), QuoteNode(name))
 
 """
@@ -393,6 +393,8 @@ object_source(writer::SourceWriter, e::ExternalCall) =
     :($(codegen_path(writer, :ExternalCall))($(e.name), $(e.library), $(value_source(writer, e.nnz_in)), $(value_source(writer, e.nnz_out)), $(value_source(writer, e.config_args))))
 object_source(writer::SourceWriter, s::BlazingSpline{N,D}) where {N,D} =
     :($(codegen_path(writer, :BlazingSpline)){$N,$D}($(s.name), $(s.knots isa Int ? s.knots : value_source(writer, s.knots)), $(value_source(writer, s.offsets)), $(value_source(writer, s.lookup))))
+object_source(writer::SourceWriter, e::MatrixExponential) = :($(codegen_path(writer, :MatrixExponential))($(e.n), $(e.block), $(e.count)))
+object_source(writer::SourceWriter, e::PeriodicLyapunov) = :($(codegen_path(writer, :PeriodicLyapunov))($(e.n), $(e.periods), $(e.sides)))
 object_source(writer::SourceWriter, s::NewtonCall) =
     :($(codegen_path(writer, :NewtonCall))($(s.name), $(source(writer, s.step)), $(source(writer, s.residual)), $(s.n), $(value_source(writer, s.rows)),
         $(value_source(writer, s.columns)), $(s.iin), $(s.iout), $(value_source(writer, s.nnz_in)), $(value_source(writer, s.nnz_out)), $(s.max_iter), $(s.abstol), $(s.abstol_step), $(s.line_search), $(s.error_on_fail)))
