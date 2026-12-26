@@ -1147,7 +1147,25 @@ function CasADiCodegen.Codegen.warm(s::GridSolver)
 end
 
 """
-    event_callback(name, rhs, zero, jump, near, count, limit)
+    Risers(events)
+
+The directions `near` of `event_callback` for a problem that several integrators solve, also
+in different tasks: each integrator has its own vector of `events` elements, until the
+garbage collector frees the integrator.
+"""
+struct Risers
+    events::Int
+    own::WeakKeyDict{Any,Vector{Int}}
+end
+Risers(events::Int) = Risers(events, WeakKeyDict{Any,Vector{Int}}())
+# A copy belongs to a copy of the problem, which has no integrators.
+Base.deepcopy_internal(r::Risers, copies::IdDict) = get!(() -> Risers(r.events), copies, r)::Risers
+
+risers(near::Vector{Int}, integrator) = near
+risers(r::Risers, integrator) = get!(() -> zeros(Int, r.events), r.own, integrator)
+
+"""
+    event_callback(name, rhs, zero, jump, marks, events, count, limit)
 
 Return the SciML callback of the event functions `zero!((e,), (u, p, (t,)))` of an
 integrator of CasADi (see `CasADiCodegen.Codegen.event_functions`): when `e[i]` changes its sign
@@ -1160,15 +1178,16 @@ after it, which the derivatives of the states need.
 
 Each event increments `count[]`, and the event after `limit` of them throws an error. An
 event that the solver missed soon after another one is an error too (see `leave_surface!`).
-`near` has one element per event function: 1 for one that rises from its surface, and 0
-otherwise (see `rising!`).
+`marks` is the vector `near` of the only integrator of the callback, or a `Risers` object
+that has one for each integrator. `near` has one element for each of the `events` event
+functions: 1 for one that rises from its surface, and 0 otherwise (see `rising!`).
 """
-function event_callback(name::String, rhs, zero, jump, near::Vector{Int}, count::Base.RefValue{Int}, limit::Int)
-    before, algebraic = Float64[], rhs.mass === nothing ? Int[] : findall(iszero, rhs.mass)
-    z = zeros(length(algebraic))
+function event_callback(name::String, rhs, zero, jump, marks::Union{Vector{Int},Risers}, events::Int, count::Base.RefValue{Int}, limit::Int)
+    algebraic = rhs.mass === nothing ? Int[] : findall(iszero, rhs.mass)
     condition(out, u, t, integrator) = (zero((out,), (u, integrator.p, (t,))); nothing)
     # `crossings[i]` is -1 when value `i` changes its sign from positive to negative, and +1 for the opposite change.
     function event!(integrator, crossings)
+        near = risers(marks, integrator)
         foreach(i -> crossings[i] != 0 && (near[i] = 0), eachindex(near))
         any(!iszero, near) && leave_surface!(near, name, zero, rhs, integrator, i -> true)
         from_surface(i) = crossings[i] != 0 || near[i] != 0
@@ -1181,8 +1200,8 @@ function event_callback(name::String, rhs, zero, jump, near::Vector{Int}, count:
             crossings[i] < 0 || continue
             count[] += 1
             count[] > limit && error("integrator \"$name\": more than $limit events, the last one at the time $(integrator.t)")
-            copyto!(resize!(before, length(integrator.u)), integrator.u)
-            z .= view(before, algebraic)
+            before = copy(integrator.u)
+            z = before[algebraic]
             jump((integrator.u,), (before, integrator.p, (integrator.t,), (Float64(i - 1),), z))
             isempty(algebraic) && continue
             CasADiCodegen.Codegen.consistent!(integrator.u, rhs, integrator.p, integrator.t)
@@ -1195,12 +1214,16 @@ function event_callback(name::String, rhs, zero, jump, near::Vector{Int}, count:
         nothing
     end
     function start!(callback, u, t, integrator)
-        rising!(near, zero, rhs, integrator, i -> false)
+        rising!(risers(marks, integrator), zero, rhs, integrator, i -> false)
         SciMLBase.derivative_discontinuity!(integrator, false)
     end
     # The solver evaluates this condition after each step; the callback has no effect of its own.
-    check(u, t, integrator) = (any(!iszero, near) && leave_surface!(near, name, zero, rhs, integrator, i -> true); false)
-    SciMLBase.CallbackSet(SciMLBase.VectorContinuousCallback(condition, event!, length(near); initialize = start!, save_positions = (false, false)),
+    function check(u, t, integrator)
+        near = risers(marks, integrator)
+        any(!iszero, near) && leave_surface!(near, name, zero, rhs, integrator, i -> true)
+        false
+    end
+    SciMLBase.CallbackSet(SciMLBase.VectorContinuousCallback(condition, event!, events; initialize = start!, save_positions = (false, false)),
                           SciMLBase.DiscreteCallback(check, identity; save_positions = (false, false)))
 end
 
@@ -1274,7 +1297,7 @@ final_time(s::EventIntegration) = s.times[end] == s.t0 ? s.t0 + 1 : s.times[end]
 
 function make_state(s::EventIntegration, ::Type{S}, u0::Vector{Float64}, q0::Vector{Float64}) where {S}
     count, near = Ref(0), zeros(Int, s.sizes[4])
-    callback = event_callback(s.name, s.rhs, s.zero, s.jump, near, count, s.sizes[5])
+    callback = event_callback(s.name, s.rhs, s.zero, s.jump, near, s.sizes[4], count, s.sizes[5])
     problem = SciMLBase.ODEProblem{true,S}(problem_function(s.rhs, S), u0, (s.t0, final_time(s)), q0)
     integrator = SciMLBase.init(problem, s.alg; save_everystep = false, save_start = false, save_end = false, PREPARED..., with_callback(callback, s.options)...)
     (; integrator, count, near, path = zeros(s.sizes[1] * length(s.times)))
@@ -2846,7 +2869,7 @@ function SciMLBase.ODEProblem(I::CasADiCodegen.Function, x0::AbstractVector{<:Re
         transition = casadi.has_function(I, "transition") ? casadi.get_function(I, "transition") : nothing
         events = G.event_functions(model, transition)
         emitted(g) = G.Emitted(G.build_function(g; expression = Val{false}, nonzeros = true), g, :nonzeros)
-        found = event_callback(model.name, rhs, emitted(events.zero), emitted(events.jump), zeros(Int, model.events), Ref(0), typemax(Int))
+        found = event_callback(model.name, rhs, emitted(events.zero), emitted(events.jump), Risers(model.events), model.events, Ref(0), typemax(Int))
         callback = callback === nothing ? found : SciMLBase.CallbackSet(found, callback)
     end
     # Each integrator changes its own parameters, so a solve that stops inside an interval leaves those of the problem as they are.
@@ -3091,7 +3114,7 @@ the problem itself, because the next solve checks its initial state before any c
 `callback` is a callback of the user or `nothing`; it runs after the change of the
 controls.
 """
-function control_changes(controls::Matrix{Float64}, first_controls::Vector{Float64}, times::Vector{Float64}, np::Int, rhs::G.RightSide, callback)
+function control_changes(controls::Matrix{T}, first_controls::Vector{T}, times::Vector{Float64}, np::Int, rhs::G.RightSide, callback) where {T<:Real}
     slots = np+1:np+size(controls, 1)
     function change!(integrator)
         k = control_interval(times, integrator.t, integrator.tdir)

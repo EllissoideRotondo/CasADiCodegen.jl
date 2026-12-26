@@ -387,7 +387,8 @@ end
 
 Return the problem of the solver `S` that `nlpsol` of CasADi made: the `objective(x, p)`,
 the `constraints(x, p)`, and the numbers of unknowns `nx`, of parameters `np` and of
-constraints `ng`.
+constraints `ng`. Parameters that are a sparse matrix are the vector of its nonzeros in
+both functions.
 """
 function optimization_model(S::casadi.Function)
     name = casadi.name(S)
@@ -395,6 +396,12 @@ function optimization_model(S::casadi.Function)
     @requires casadi.is_a(S, "Nlpsol") "function \"$name\" is not a solver of CasADi for optimization problems"
     part_of_problem(result) = casadi.factory(casadi.oracle(S), "nlp_" * result, ["x", "p"], [result])
     objective, constraints = part_of_problem("f"), part_of_problem("g")
+    pattern = casadi.sparsity_in(objective, 1)
+    if !casadi.is_dense(pattern)
+        x, p = MX.sym("x", casadi.sparsity_in(objective, 0)), MX.sym("p", casadi.nnz(pattern))
+        of_nonzeros(f) = Front.Function(casadi.name(f), [x, p], as_list(casadi.call(f, MX[x, piece(p, 0, pattern)], false, false)))
+        objective, constraints = of_nonzeros(objective), of_nonzeros(constraints)
+    end
     (; name, objective, constraints, nx = casadi.nnz_in(objective, 0), np = casadi.nnz_in(objective, 1), ng = casadi.nnz_out(constraints, 0))
 end
 

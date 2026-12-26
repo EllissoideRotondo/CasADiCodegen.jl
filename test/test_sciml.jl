@@ -372,6 +372,11 @@ const AUTO = (; specialize = SciMLBase.AutoSpecialize)
         @test seen == [-0.2]
         @test solution.u[2] ≈ arc(first_state, -0.2, 1.5) rtol = 1e-10
         @test_throws "the controls must have 2 numbers" SciMLBase.ODEProblem(grid, [0.4, -0.3], [1.7]; u = [0.5])
+        # Controls of another type of number: only `Float64` was accepted.
+        final(u) = SciMLBase.solve(SciMLBase.ODEProblem(grid, [0.4, -0.3], [1.7]; u, AUTO...), Vern9(); abstol = 1e-12, reltol = 1e-12).u[end]
+        @test final(Float32[0.5, -0.25]) ≈ arc(first_state, -0.25, 1.5) rtol = 1e-10
+        decay = exp(-1.7 * 1.5)
+        @test ForwardDiff.jacobian(final, [0.5, -0.2]) ≈ repeat([decay * (1 - exp(-1.7)) (1 - decay)] / 1.7, 2) rtol = 1e-9
     end
     # Bug: the interval of the controls followed the number of the changes, not the time. The state is the integral of the control.
     @testset "the time gives the interval of the controls" begin
@@ -452,6 +457,23 @@ const AUTO = (; specialize = SciMLBase.AutoSpecialize)
         solution = SciMLBase.solve(problem, Vern9(); abstol = 1e-13, reltol = 1e-13)
         finals, sums = ball_reference([1.5, 2.0], 0.8, [9.81, 5.0, 12.0], [0.6, 1.4, 2.5])
         @test reduce(vcat, solution.u) ≈ vec([reshape(finals, 2, 3); sums']) rtol = 1e-9
+        # Regression: the integrators of one problem shared the marks of the events, so solves in several tasks failed.
+        # Steps of two integrators in turn show it on one thread: a contact of one set the mark of the other.
+        starts = ([0.05, 0.0], [0.3, 0.0])
+        alone = [SciMLBase.solve(SciMLBase.remake(problem; u0 = [start; 0.0]), Vern9(); abstol = 1e-10, reltol = 1e-10).u[end] for start in starts]
+        both = [SciMLBase.init(SciMLBase.remake(problem; u0 = [start; 0.0]), Vern9(); abstol = 1e-10, reltol = 1e-10) for start in starts]
+        for _ in 1:10_000
+            running = filter(i -> i.t < 2.5, both)
+            isempty(running) && break
+            SciMLBase.step!(argmin(i -> i.t, running))
+        end
+        @test [i.u for i in both] == alone
+        # Dual numbers in the initial state, the parameter and the controls, through the times of the contacts.
+        # The derivative of a contact time from OrdinaryDiffEq has an error of up to 1e-5, also without this package.
+        last_state(v) = SciMLBase.solve(SciMLBase.ODEProblem(ball, v[1:2], v[3:3]; u = v[4:6], AUTO...), Vern9(); abstol = 1e-12, reltol = 1e-12).u[end]
+        reference(v) = ((ends, integrals) = ball_reference(v[1:2], v[3], v[4:6], [0.6, 1.4, 2.5]); [ends[5:6]; integrals[3]])
+        at = [1.5, 2.0, 0.8, 9.81, 5.0, 12.0]
+        @test ForwardDiff.jacobian(last_state, at) ≈ ForwardDiff.jacobian(reference, at) rtol = 1e-4
     end
     # Regression: a rebound shorter than one step of the solver was missed, and the ball fell through the ground.
     @testset "a rebound shorter than a step" begin
@@ -547,6 +569,19 @@ end
     # No parameters and no constraints.
     plain = SciMLBase.OptimizationProblem(CC.nlpsol("plain", "ipopt", Dict("x" => v, "f" => CC.sumsqr(v - 1))), [0.1, 0.2])
     @test plain.f.f([1.0, 3.0], plain.p) ≈ 4.0 && plain.lcons === nothing && plain.f.cons === nothing
+    # Parameters that are a sparse matrix are its nonzeros: every number of them was refused.
+    w = MX.sym("w", CC.Sparsity.lower(2))
+    lower = CC.nlpsol("lower", "ipopt", Dict("x" => v, "p" => w, "f" => CC.sumsqr(CC.mtimes(w, v) - MX([1.0, 2.0])), "g" => CC.mtimes(w, v)))
+    value = zeros(2)
+    for sparse in (false, true)
+        fit = SciMLBase.OptimizationProblem(lower, [0.1, 0.2], [1.0, 0.5, 2.0]; sparse)
+        @test fit.f.f([3.0, 1.0], fit.p) ≈ 4 + 1.5^2
+        fit.f.grad(G, [3.0, 1.0], fit.p)
+        @test G ≈ [2 * 2 + 1.5, 4 * 1.5]
+        fit.f.cons(value, [3.0, 1.0], fit.p)
+        @test value ≈ [3.0, 3.5]
+    end
+    @test_throws "the parameters must have 3 numbers" SciMLBase.OptimizationProblem(lower, [0.1, 0.2], [1.0, 0.5, 0.0, 2.0])
     # sparse = true reaches the SciML function.
     sparse = SciMLBase.OptimizationProblem(solver, [0.1, 0.2], [0.3]; sparse = true)
     @test sparse.f.cons_jac_prototype isa SparseMatrixCSC && nnz(sparse.f.lag_hess_prototype) == 3
