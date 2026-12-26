@@ -9,7 +9,7 @@ its results differ from those of CasADi.
 |---|---|
 | Scalar (SX) functions | Every scalar operation of CasADi 3.8.2 (below) |
 | Matrix (MX) functions, not expanded | Elementwise operations, slices, joins, splits, transpose, reshape, projection (change of sparsity pattern), assignment to chosen nonzeros, reads at computed indices, interval search in a grid, `monitor`, calls of SX and MX functions, `map`, `mapaccum`, `fold`; `if_else` and `conditional` with `short_circuit = true` run only the selected branch |
-| Special functions that CasADi runs as compiled code | Interpolants `linear` and `bspline`, the B-spline node, `einstein`, `kron_contract`, `repsum`, `convexify`, `attachAssert`, `printme`, `dump`, `lift`, `find`, `map` (serial, threads or OpenMP) as one loop, external functions (dual numbers need derivative functions in the library, see [Compiled external functions](@ref)), rootfinder `newton`, integrators `rk` and `collocation` with first- and second-order sensitivities |
+| Special functions that CasADi runs as compiled code | Interpolants `linear` and `bspline`, the B-spline node, `blazing_spline` in one to five dimensions, `einstein`, `kron_contract`, `repsum`, `convexify`, `attachAssert`, `printme`, `dump`, `lift`, `find`, `map` (serial, threads or OpenMP) as one loop, external functions (dual numbers need derivative functions in the library, see [Compiled external functions](@ref)), rootfinder `newton`, integrators `rk` and `collocation` with first- and second-order sensitivities |
 | Files of CasADi | Saved functions from CasADi 3.8.2 or older (see [Load a model from another language](@ref)) |
 | Solver objects of CasADi | As SciML problems: `ODEProblem`, `NonlinearProblem`, `OptimizationProblem` (also of an `Opti` stack). In generated code through `solvers = CasADiCodegen.Solvers(...)`: `cvodes`, `idas`, `kinsol`, `fast_newton` with forward and reverse derivatives; `nlpsol` solvers, `Float64` only, forward and reverse; integrators with event functions, also with algebraic states, `Float64` only, forward only; `conic` solvers of quadratic problems. |
 | Linear algebra, not expanded | Matrix product, inner product, bilinear form, rank-one update, Frobenius, 1- and infinity norms, smallest and largest element, Kronecker product, `logsumexp`, determinant, inverse, linear solve |
@@ -119,6 +119,9 @@ package is refused at build time with a message that names the function and the 
   input, `jacobian` gives zero for the dependence on `A`. The generated code evaluates the
   graph that CasADi returns, so it gives the same zeros. `gradient` and `jtimes` are
   correct, and so is the Jacobian after `densify(A)`.
+- The C code of CasADi 3.8.2 for `blazing_spline` can return zero at an inner knot that occurs
+  several times; the generated code returns the limit from the right. Dual numbers also have
+  the derivatives of the spline by its coefficients and knots, for which CasADi gives zeros.
 - CasADi 3.8.2 misses a `cvodes` event that falls on an output time, so the state does
   not jump there or later. The replacing code (see
   [Replace an integrator that has events](@ref)) applies the event and returns the state

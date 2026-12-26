@@ -462,7 +462,7 @@ function smooth_call(node::MX, flags::Vector{UInt8}, width::MX, s::Smoothing; ar
             @requires !soft(flags[1]) "smoothed: the point of the interpolant \"$(casadi.name(callee))\" is a smoothed value"
             selected(flags[1]) && push!(s.kept, :LinearInterpolant)
         end
-        class == "BSplineInterpolant" && selected(flags[1]) && push!(s.kept, :BSplineInterpolant)
+        class in ("BSplineInterpolant", "BlazingSplineFunction") && selected(flags[1]) && push!(s.kept, Symbol(class))
         nothing, fill(union_flag, n)
     end
 end

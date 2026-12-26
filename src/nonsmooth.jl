@@ -254,9 +254,9 @@ function scan_function!(found::Vector{Switching}, g::casadi.Function, arguments:
         # The derivative of a piecewise linear interpolant is constant on each piece.
         class in ("LinearInterpolant", "LinearInterpolantJac") && !isempty(arguments[1].inputs) &&
             push!(inner, (op = :LinearInterpolant, kind = class == "LinearInterpolant" ? :kink : :jump, inputs = arguments[1].inputs))
-        if class == "BSplineInterpolant" && !isempty(arguments[1].inputs)
-            kind = interpolant_kind(g)
-            kind === nothing || push!(inner, (op = :BSplineInterpolant, kind = kind, inputs = arguments[1].inputs))
+        if class in ("BSplineInterpolant", "BlazingSplineFunction") && !isempty(arguments[1].inputs)
+            kind = class == "BSplineInterpolant" ? interpolant_kind(g) : blazing_spline_kind(g)
+            kind === nothing || push!(inner, (op = Symbol(class), kind = kind, inputs = arguments[1].inputs))
         end
         arguments = Known[marked(v, !hidden) for (v, hidden) in zip(arguments, hidden_derivatives(g))]
         fill(known(joined([v.inputs for v in arguments]), 0x00, arguments), casadi.n_out(g))
@@ -425,7 +425,7 @@ jump of the value or a kink of the slope.
     - a kink of the slope: `abs` (`:OP_FABS`), `fmin`, `fmax`, the magnitude operand of
       `copysign`, the MX `norm_1`, `norm_inf`, `mmin` and `mmax`, a `linear`
       interpolant (`:LinearInterpolant`), and a B-spline of degree 1 (`:OP_BSPLINE`, or
-      `:BSplineInterpolant` for an interpolant).
+      `:BSplineInterpolant` for an interpolant, `:BlazingSplineFunction` for a `blazing_spline`).
 
     A knot inside the grid that occurs `m` times makes a kink of a B-spline of degree `m` and
     a jump of one of a smaller degree. The ends of the grid are not counted.

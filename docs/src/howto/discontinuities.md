@@ -37,6 +37,7 @@ which spoils those of order 2 and higher.
     | MX `norm_1`, `norm_inf`, `mmin`, `mmax`   | `:OP_NORM1`, `:OP_NORMINF`, `:OP_MMIN`, `:OP_MMAX` | kink                |
     | a `linear` interpolant                    | `:LinearInterpolant`                         | kink                      |
     | a B-spline of degree 1                    | `:OP_BSPLINE`, `:BSplineInterpolant`         | kink                      |
+    | a `blazing_spline` at an inner knot that occurs three times | `:BlazingSplineFunction`   | kink                      |
 
     Other tests `==` and `!=` do not count, and an index that is a comparison or a `floor`
     counts once, at that operation. The codes of matrix operations appear only

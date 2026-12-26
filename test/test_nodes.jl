@@ -338,6 +338,90 @@ const TABLE_POINTS = [[0.3, 0.7], [1.0, 2.0], [4.99, 3.9], [-1.0, 5.0], [6.0, -2
     end
 end
 
+# CasADi evaluates `blazing_spline` only with a C compiler and further headers, so the oracle
+# is its ordinary B-spline node of degree 3 on the same knots and coefficients.
+const CUBIC_KNOTS = [[0.0, 0, 0, 0, 1, 2.5, 3, 3, 3, 3], [-1.0, -1, -1, -1, 0.5, 2, 2, 2, 2], [0.0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+                     [0.0, 0, 0, 0, 1, 1, 1, 1], [0.0, 0, 0, 0, 2, 2, 3, 4, 4, 4, 4]]
+const CUBIC_POINTS = [[0.4, 0.3, 4.2, 0.7, 1.1], [1.0, 0.5, 5.0, 0.2, 2.0], [0.0, -1.0, 3.5, 0.0, 0.0], [3.0, 2.0, 6.0, 1.0, 4.0], [2.7, 1.9, 4.0, 0.5, 3.5]]
+
+@testset "blazing_spline" begin
+    options = Dict("pedantic_mode_size" => "ignore", "pedantic_mode_order" => "ignore")
+    spline(knots; kwargs...) = casadi.blazing_spline("spline", knots, merge(options, Dict{String,Any}(string(k) => v for (k, v) in kwargs)))
+    count(knots) = prod(k -> length(k) - 4, knots)
+    coefficients(knots) = [sin(0.7k) + 0.01k for k in 1:count(knots)]
+    # The value, the gradient and the Hessian by the point.
+    with_derivatives(y, x, others...) = CasADiCodegen.Function("f", [x, others...], [y, casadi.jacobian(y, x), CasADiCodegen.hessian(y, x)[1]])
+    function oracle(knots)
+        x, c = MX.sym("x", length(knots)), MX.sym("c", count(knots))
+        with_derivatives(casadi.bspline(x, c, knots, fill(3, length(knots)), 1), x, c)
+    end
+    @testset "$n dimensions" for n in 1:5
+        knots = CUBIC_KNOTS[1:n]
+        x, c = MX.sym("x", n), MX.sym("c", count(knots))
+        f = with_derivatives(spline(knots; precompute_coeff = n <= 3)(x, c), x, c)
+        g, expected = native(f), oracle(knots)
+        for p in CUBIC_POINTS
+            nz = [p[1:n], coefficients(knots)]
+            @test all_agree(evaluated(g, f, nz), mx_casadi(expected, nz); rtol = 1e-10)
+        end
+        outside = [[p[1:n-1]; 20.0] for p in CUBIC_POINTS[1:1]]
+        @test all(iszero, reduce(vcat, evaluated(g, f, [outside[1], coefficients(knots)])))
+    end
+    knots = CUBIC_KNOTS[1:2]
+    x, c, t = MX.sym("x", 2), MX.sym("c", count(knots)), MX.sym("t", sum(length, knots))
+    expected = oracle(knots)
+    @testset "lookup $mode, precompute_coeff $coeff" for mode in ("linear", "binary"), coeff in (true, false)
+        f = with_derivatives(spline(knots; lookup_mode = [mode, mode], precompute_coeff = coeff)(x, c), x, c)
+        nz = [CUBIC_POINTS[1][1:2], coefficients(knots)]
+        @test all_agree(evaluated(native(f), f, nz), mx_casadi(expected, nz); rtol = 1e-10)
+    end
+    @testset "knots that are an argument, precompute_grid $grid" for grid in (true, false)
+        f = with_derivatives(spline(length.(knots); precompute_grid = grid)(x, c, t), x, c, t)
+        g = native(f)
+        for p in CUBIC_POINTS
+            nz = [p[1:2], coefficients(knots)]
+            @test all_agree(evaluated(g, f, [nz; [reduce(vcat, knots)]]), mx_casadi(expected, nz); rtol = 1e-10)
+        end
+    end
+    @testset "written module, no allocation" begin
+        f = with_derivatives(spline(knots)(x, c), x, c)
+        nz = [CUBIC_POINTS[1][1:2], coefficients(knots)]
+        @test all_agree(written(f, nz), evaluated(native(f), f, nz); rtol = 1e-14)
+        call, w = K.blazing_spline_call(spline(knots)).f, (nz[1], nz[2])
+        allocated(call, w) = (call(w...); @allocated call(w...))
+        @test allocated(call, w) == 0
+    end
+    @testset "the spline itself, Float32" begin
+        g = build_function(spline(knots); expression = Val{false})[1]
+        point, values = CUBIC_POINTS[1][1:2], coefficients(knots)
+        y = only(mx_casadi(expected, [point, values])[1])
+        @test only(g(point, values)) ≈ y rtol = 1e-12
+        @test only(g(Float32.(point), Float32.(values))) ≈ y rtol = 1e-5
+    end
+    @testset "dual numbers by the point, the coefficients and the knots" begin
+        f = CasADiCodegen.Function("f", [x, c, t], [spline(length.(knots))(x, c, t)])
+        g = native(f)
+        value(z) = g([similar(z, 1)], (z[1:2], z[3:2+count(knots)], z[3+count(knots):end]))[1][1]
+        stacked = [[0.4, 0.3]; coefficients(knots); reduce(vcat, knots)]
+        slopes = ForwardDiff.gradient(value, stacked)
+        nz = [stacked[1:2], coefficients(knots)]
+        @test agree(slopes[1:2], mx_casadi(expected, nz)[2]; rtol = 1e-10)
+        # The value is linear in the coefficients, so a unit vector gives the slope by one of them.
+        basis = [mx_casadi(expected, [nz[1], Float64.(1:count(knots) .== k)])[1][1] for k in 1:count(knots)]
+        @test agree(slopes[3:2+count(knots)], basis; rtol = 1e-10)
+        k = 2 + count(knots) + 5             # the inner knot 1.0 of the first dimension
+        moved(h) = value(stacked .+ h .* (eachindex(stacked) .== k))
+        @test slopes[k] ≈ (moved(1e-5) - moved(-1e-5)) / 2e-5 rtol = 1e-7
+        @test agree(vec(ForwardDiff.hessian(p -> value([p; stacked[3:end]]), nz[1])), mx_casadi(expected, nz)[3]; rtol = 1e-9)
+    end
+    @testset "switches at repeated knots" begin
+        repeated(m) = [[zeros(4); fill(1.0, m); fill(3.0, 4)]]
+        kind(knots, order) = (f = spline(knots); foreach(_ -> f = only(filter(g -> casadi.class_name(g) == "BlazingSplineFunction", casadi.find_functions(casadi.jacobian(f)))), 1:order); K.blazing_spline_kind(f))
+        @test [kind(repeated(m), 0) for m in 0:4] == [nothing, nothing, nothing, :kink, :jump]
+        @test [kind(repeated(1), order) for order in 0:2] == [nothing, nothing, :kink]
+    end
+end
+
 # A map calls its body in one loop, so the size of the code does not depend on
 # the number of columns (bug: every map was unrolled).
 @testset "a map is a loop" begin

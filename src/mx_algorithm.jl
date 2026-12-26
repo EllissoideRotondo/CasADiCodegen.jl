@@ -1522,6 +1522,7 @@ function read_callee(callee::casadi.Function, expand::Bool, callees)
     casadi.class_name(callee) == "Switch" && return read_switch(callee, expand, callees)
     casadi.class_name(callee) in INTERPOLANT_CLASSES && return read_callee(interpolant_function(callee), expand, callees)
     casadi.class_name(callee) == "External" && return external_call(callee)
+    casadi.class_name(callee) == "BlazingSplineFunction" && return blazing_spline_call(callee)
     # A solver that the user selected has priority over the method of CasADi. Its reader calls the SciML
     # extension, so it runs behind a barrier: loading the extension does not invalidate this method.
     if casadi.class_name(callee) in ROOTFINDER_CLASSES || casadi.class_name(callee) in INTEGRATOR_CLASSES
