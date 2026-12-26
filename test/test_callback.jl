@@ -231,10 +231,10 @@ end
     @test_throws "named function" generate_julia(f, IOBuffer())
     short = callback(v -> [1.0], "short", (3,), (2,))
     @test_throws DimensionMismatch emitted(CasADiCodegen.Function("s", [v], [short(v)]), [zeros(2)], (DRAG_X,))
-    plain = CasADiCodegen.Function(callback(PlainCallback(), "plain"))
+    plain = CasADiCodegen.Function(CasADiCodegen.Codegen.Front.callback(PlainCallback(), "plain"))
     s = MX.sym("s")
-    # A callback made with the type of the front end has no record of its Julia function: generated code cannot call it.
-    @test_throws "callback of a subtype of Callback" emitted(CasADiCodegen.Function("p", [s], [2 * plain(s)]), [zeros(1)], ([1.5],))
+    # A callback made with the function of the front end has no record: generated code cannot call it.
+    @test_throws "callback that this package did not make" emitted(CasADiCodegen.Function("p", [s], [2 * plain(s)]), [zeros(1)], ([1.5],))
     @test_throws ArgumentError callback(sin, "bad name", (1,), (1,))
     @test_throws ArgumentError callback(sin, "shape", ((1, 2, 3),), (1,))
 end
@@ -346,4 +346,66 @@ end
     @test_throws "the inner call fails" counted(outer, 3)
     failing[] = false
     @test counted(outer, 3) <= 2.5 * one
+end
+
+# y = [a x1 x2, x2^2 + z] with a sparse z; the Jacobian is a callback too.
+struct Quadratic <: Callback; a::Float64; buffered::Bool; end
+struct QuadraticJacobian <: Callback; a::Float64; buffered::Bool; end
+const QuadraticType = Union{Quadratic,QuadraticJacobian}
+const CORNER = casadi.Sparsity.triplet(2, 2, [1], [0])            # one nonzero, in the lower left corner
+casadi.get_n_in(::Quadratic) = 2
+casadi.get_n_in(::QuadraticJacobian) = 3
+casadi.get_sparsity_in(::QuadraticType, i) = i == 1 ? CORNER : casadi.Sparsity.dense(2, 1)
+casadi.get_sparsity_out(::Quadratic, i) = casadi.Sparsity.dense(2, 1)
+casadi.get_n_out(::QuadraticJacobian) = 2
+casadi.get_sparsity_out(::QuadraticJacobian, i) = i == 0 ? casadi.Sparsity.upper(2) : casadi.Sparsity.triplet(2, 4, [1], [1])
+casadi.has_eval_buffer(q::QuadraticType) = q.buffered
+casadi.eval_(q::Quadratic, arg) = (x = casadi.nonzeros(arg[1]); [[q.a * x[1] * x[2], x[2]^2 + casadi.nonzeros(arg[2])[1]]])
+casadi.eval_buffer(q::Quadratic, arg, res) = ((x, z) = arg; res[1] .= (q.a * x[1] * x[2], x[2]^2 + z[1]); 0)
+casadi.has_jacobian(::Quadratic) = true
+casadi.get_jacobian(q::Quadratic, name, names_in, names_out, options) = callback(QuadraticJacobian(q.a, q.buffered), name, options)
+casadi.eval_(q::QuadraticJacobian, arg) = (x = casadi.nonzeros(arg[1]); [[q.a*x[2] q.a*x[1]; 0.0 2x[2]], [0.0 0 0 0; 0 1 0 0]])
+function casadi.eval_buffer(q::QuadraticJacobian, arg, res)       # CasADi gives `nothing` for a result that nothing reads
+    x = arg[1]
+    res[1] === nothing || (res[1] .= (q.a * x[2], q.a * x[1], 2x[2]))
+    res[2] === nothing || (res[2] .= 1)
+    0
+end
+
+struct FailingCallback <: Callback; buffered::Bool; value::Any; end
+casadi.has_eval_buffer(c::FailingCallback) = c.buffered
+casadi.eval_(c::FailingCallback, arg) = c.value
+casadi.eval_buffer(c::FailingCallback, arg, res) = c.value
+
+@testset "object of a subtype of Callback, buffered = $buffered" for buffered in (false, true)
+    x, z = MX.sym("x", 2), MX.sym("z", CORNER)
+    q = callback(Quadratic(3.0, buffered), "q")
+    y = q(2x, z)
+    f = CasadiFunction("f", [x, z], [y, jacobian(y, x), jacobian(y, z)])
+    X, Z = [0.7, -1.3], [0.4]
+    expected = [casadi.nonzeros(r) for r in f(casadi.DM(X), casadi.DM(CORNER, Z))]
+    @test expected[1] ≈ [3 * 4 * X[1] * X[2], 4X[2]^2 + Z[1]]
+    for expand in (true, false)
+        out = [zeros(length(e)) for e in expected]
+        emitted_form(f; expand)(out, (X, Z))
+        @test out ≈ expected
+    end
+    @test_throws "named function" generate_julia(f, IOBuffer())
+    values = emitted_form(CasadiFunction("v", [x, z], [y]))
+    along(t) = (out = [zeros(typeof(t), 2)]; values(out, ([t, -1.3 * one(t)], Z)); out[1])
+    if buffered
+        @test ForwardDiff.derivative(along, X[1]) ≈ [12 * X[2], 0.0]
+    else
+        @test_throws "define eval_buffer" ForwardDiff.derivative(along, X[1])
+    end
+end
+
+@testset "wrong results of a Callback object are errors" begin
+    s = MX.sym("s")
+    call(buffered, value, name = "wrong") = (c = callback(FailingCallback(buffered, value), name);
+        emitted(CasadiFunction("f", [s], [c(s)]), [zeros(1)], ([1.5],))[1])
+    @test_throws "failed with the code 3" call(true, 3)
+    @test_throws "must return an integer" call(true, nothing)
+    @test_throws "must return 1 results, got 2" call(false, [1.0, 2.0])
+    @test_throws "result 1 must have the size (1, 1), got (2, 1)" call(false, [[1.0, 2.0]])
 end

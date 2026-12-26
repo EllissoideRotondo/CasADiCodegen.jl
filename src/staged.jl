@@ -175,10 +175,9 @@ function whole_statements(alg::StagedAlgorithm, ref; load = (i, k) -> :(arg[$i][
     for (s, stage) in enumerate(alg.stages)
         stage.live || continue
         call, pre = stage.call, stage.pre
-        places = [nonzero_indices(sp) for sp in pre.sparsity_out]
-        values = [Any[0.0 for _ in 1:casadi.size1(sp)*casadi.size2(sp)] for sp in pre.sparsity_out]
+        values = [Vector{Any}(undef, n) for n in pre.nnz_out]     # an argument of a call has the pattern of its input
         append!(statements, chunk_statements(pre, eachindex(pre.instructions), Int[], Int[], ref; load = read,
-            store = (j, k, value) -> (values[j][places[j][k]] = value; nothing), prefix = Symbol(:s, s)))
+            store = (j, k, value) -> (values[j][k] = value; nothing), prefix = Symbol(:s, s)))
         arguments = [:($(ref(:Helpers, :static))(Tuple{$(call.shapes_in[d]...)}, $(Expr(:tuple, values[stage.arguments[d]]...))))
                      for d in 1:call.nargs]
         y = Symbol(:y, s)

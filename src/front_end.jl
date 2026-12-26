@@ -23,9 +23,8 @@ rootfinder(args...; kwargs...) = casadi.rootfinder(args...; kwargs...)
 """
     callback(args...; kwargs...)
 
-Make a CasADi function from a callback. With a subtype of `Callback`, this is `callback` of
-CasADiNative.jl. With a Julia function and the sizes of its arguments and results, the method
-of the package calls the Julia function from the CasADi graph.
+Make a CasADi function from a Julia function and the sizes of its arguments and results, or
+from an object of a subtype of `Callback`. With an `Opti`, this is `callback` of CasADiNative.jl.
 """
 callback(args...; kwargs...) = Front.callback(args...; kwargs...)
 

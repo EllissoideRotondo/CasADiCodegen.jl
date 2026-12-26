@@ -1,7 +1,7 @@
-# Julia functions as CasADi functions. The front end offers the abstract type
-# `Callback`, whose subtypes define the virtual methods of a CasADi callback; this file adds a method of `callback` that takes a plain
-# Julia function, and a record of each such function, so that the emitter can
-# replace the call through CasADi by a direct Julia call.
+# Julia functions as CasADi functions. `callback` takes a plain Julia function, or an object of a
+# subtype of `Callback` of the front end, which defines the virtual methods of a CasADi callback.
+# This file records each of them, so that the emitter can replace the call through CasADi by a
+# direct Julia call.
 
 """
     JuliaCall
@@ -219,4 +219,87 @@ function callback(f, name::AbstractString, sizes_in::Tuple, sizes_out::Tuple; ja
     shapes_in = Tuple{Vararg{Int}}[shape(s) for s in sizes_in]
     shapes_out = Tuple{Vararg{Int}}[shape(s) for s in sizes_out]
     julia_function(f, String(name), length(shapes_in), shapes_in, shapes_out, jacobian; options...)
+end
+
+"""
+    CallbackObject
+
+The function that generated code calls for `object`, an object of a subtype of `Callback`. It
+takes the nonzeros of each argument and returns the nonzeros of each result that has any, like
+the function of a `JuliaCall`. It calls `eval_buffer` when `has_eval_buffer` is true, and `eval_`
+otherwise, by the rules of CasADi.
+"""
+struct CallbackObject{C<:casadi.Callback}
+    name::String
+    object::C
+    buffered::Bool
+    sparsity_in::Vector{casadi.Sparsity}
+    sparsity_out::Vector{casadi.Sparsity}
+end
+
+Base.show(io::IO, c::CallbackObject) = print(io, "the callback \"", c.name, "\" of type ", typeof(c.object))
+
+(c::CallbackObject)(arguments...) = c.buffered ? buffer_results(c, arguments) : matrix_results(c, arguments)
+
+# The one result, or a tuple of several, as the function of a `JuliaCall` returns them.
+returned_results(values) = length(values) == 1 ? only(values) : Tuple(values)
+
+function buffer_results(c::CallbackObject, arguments)
+    T = float(mapreduce(eltype, promote_type, arguments; init = Union{}))
+    T === Union{} && (T = Float64)
+    arg = Vector{T}[Vector{T}(vec(a)) for a in arguments]
+    res = Vector{T}[zeros(T, casadi.nnz(s)) for s in c.sparsity_out]
+    flag = casadi.eval_buffer(c.object, arg, res)
+    flag isa Integer || throw(ArgumentError("callback \"$(c.name)\": eval_buffer must return an integer, 0 for success, got $(repr(flag))"))
+    flag == 0 || error("callback \"$(c.name)\": eval_buffer failed with the code $flag")
+    returned_results(filter(!isempty, res))
+end
+
+function matrix_results(c::CallbackObject, arguments)
+    all(a -> eltype(a) <: Union{AbstractFloat,Integer}, arguments) || throw(ArgumentError(
+        "callback \"$(c.name)\": eval_ takes matrices of Float64 only; define eval_buffer for other number types, got $(join(unique(map(eltype, arguments)), ", "))"))
+    arg = casadi.DM[casadi.DM(s, Vector{Float64}(vec(a))) for (s, a) in zip(c.sparsity_in, arguments)]
+    values = casadi.eval_(c.object, arg)
+    length(values) == length(c.sparsity_out) || throw(DimensionMismatch(
+        "callback \"$(c.name)\": eval_ must return $(length(c.sparsity_out)) results, got $(length(values))"))
+    returned_results([result_nonzeros(c, o, v) for (o, v) in enumerate(values) if casadi.nnz(c.sparsity_out[o]) > 0])
+end
+
+# CasADi projects a result on the pattern of the output, and refuses one of another size.
+function result_nonzeros(c::CallbackObject, o::Int, value)
+    pattern = c.sparsity_out[o]
+    M = value isa casadi.DM ? value : value isa Real ? casadi.DM(Float64(value)) : casadi.DM(Float64.(collect(value)))
+    size(M) == size(pattern) || throw(DimensionMismatch("callback \"$(c.name)\": result $o must have the size $(size(pattern)), got $(size(M))"))
+    Vector{Float64}(casadi.nonzeros(casadi.project(M, pattern)))
+end
+
+"""
+    callback(object::Callback, name, options = Dict()) -> CallbackFunction
+
+Make `object`, whose type is a subtype of `Callback`, a CasADi function that a matrix (MX) graph
+can call. Code from [`build_function`](@ref) calls the methods of `object` directly.
+
+The type defines `casadi.eval_(object, arg)`, which takes a vector of `DM` and returns one result
+per output, or `casadi.eval_buffer(object, arg, res)` with `casadi.has_eval_buffer(object) = true`,
+which takes vectors of the nonzeros, writes the results into `res` and returns 0. CasADi
+itself gives `nothing` in `res` for a result that nothing reads. `eval_buffer` is faster and also
+takes other number types, such as dual numbers. The sizes, the names and the
+derivatives come from the other methods of a CasADi callback, for example `casadi.get_n_in`,
+`casadi.get_sparsity_in` and `casadi.get_jacobian`, with indices from 0. A derivative that is a
+callback too must be made with this function.
+
+[`generate_julia`](@ref) refuses such a callback, because a file cannot hold `object`. The
+package keeps `object` for the rest of the session.
+"""
+function callback(object::casadi.Callback, name::AbstractString, options::AbstractDict = Dict{String,Any}())
+    proxy = Front.callback(object, name, options)
+    F = Front.Function(proxy)
+    sparsity_in = [casadi.sparsity_in(F, i) for i in 0:casadi.n_in(F)-1]
+    sparsity_out = [casadi.sparsity_out(F, o) for o in 0:casadi.n_out(F)-1]
+    nnz_in, nnz_out = map(casadi.nnz, sparsity_in), map(casadi.nnz, sparsity_out)
+    flag = casadi.has_eval_buffer(object)
+    f = CallbackObject(String(name), object, flag isa Integer && flag != 0, sparsity_in, sparsity_out)
+    call = JuliaCall(String(name), f, length(nnz_in), Tuple{Vararg{Int}}[(n,) for n in nnz_in], Tuple{Vararg{Int}}[(n,) for n in nnz_out], nnz_in, nnz_out)
+    JULIA_CALLS[casadi.__hash__(F)] = (call, proxy)
+    proxy
 end

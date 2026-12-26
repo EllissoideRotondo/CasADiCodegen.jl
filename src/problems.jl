@@ -139,7 +139,7 @@ function refuse(callee::casadi.Function)
     name, class = casadi.name(callee), casadi.class_name(callee)
     needs(kind, field) = "is $kind of CasADi, which generated code replaces by a solver of the SciML ecosystem; give one with the option solvers = CasADiCodegen.Solvers($field = ...)"
     reason = if class == "CallbackInternal"
-        "is a callback of a subtype of Callback, whose Julia function this package does not know; make it with CasADiCodegen.callback(f, name, sizes_in, sizes_out)"
+        "is a callback that this package did not make, so it does not know the Julia object; make it with CasADiCodegen.callback"
     elseif class in FIXED_STEP_CLASSES && casadi.nnz_out(casadi.get_function(callee, "dae"), 3) > 0
         "is an integrator of CasADi with a fixed step and an event function, which generated code replaces by a solver of the SciML ecosystem; give one with the option solvers = CasADiCodegen.Solvers(overrides = [CasADiCodegen.Solver(I, alg)]), where I is the integrator"
     elseif class in VARIABLE_STEP_CLASSES

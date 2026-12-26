@@ -1514,7 +1514,7 @@ end
 function read_callee(callee::casadi.Function, expand::Bool, callees)
     casadi.is_a(callee, "SXFunction") && return Algorithm(callee)
     if casadi.class_name(callee) == "CallbackInternal"
-        # A callback without a record was made with the type of the front end.
+        # A callback without a record was made with the function of the front end.
         haskey(JULIA_CALLS, casadi.__hash__(callee)) || refuse(callee)
         return JULIA_CALLS[casadi.__hash__(callee)][1]
     end

@@ -45,6 +45,37 @@ A backend such as `AutoForwardDiff()` differentiates the function to any order t
 DifferentiationInterface.jl, which must be loaded with the backend package; it is
 slower than hand-written derivatives.
 
+## Use a callback written as a Julia type
+
+A type that extends `Callback` defines the methods of a CasADi callback, with the names of
+CasADi and indices from 0. Use it for sparse arguments or for a model that already has such
+a type; otherwise a Julia function is shorter. Pass an object of the type and a name:
+
+```@example cb
+struct Scale <: Callback
+    factor::Float64
+end
+casadi.get_sparsity_in(::Scale, i) = Sparsity.dense(2, 1)
+casadi.get_sparsity_out(::Scale, i) = Sparsity.dense(2, 1)
+casadi.has_eval_buffer(::Scale) = true
+casadi.eval_buffer(s::Scale, arg, res) = (res[1] .= s.factor .* arg[1]; 0)
+casadi.has_jacobian(::Scale) = true
+function casadi.get_jacobian(s::Scale, name, names_in, names_out, options)
+    x, y = MX.sym("x", 2), MX.sym("y", 2)
+    return CasadiFunction(name, [x, y], [MX(s.factor * casadi.DM.eye(2))], names_in, names_out)
+end
+scale = callback(Scale(3.0), "scale")
+
+scaled = CasadiFunction("scaled", [v], [scale(v), jacobian(scale(v), v)])
+h, h! = build_function(scaled; expression = Val{false})
+h([3.0, 4.0])
+```
+
+`eval_buffer` takes the nonzeros of each argument as vectors and writes those of each
+result. The alternative `casadi.eval_(object, arg)` takes and returns matrices of CasADi; it is
+slower and refuses dual numbers. `generate_julia` refuses both, because a file cannot hold
+the object.
+
 ## Requirements on the Julia function
 
 The package expands the operations around the calls into scalar code that passes

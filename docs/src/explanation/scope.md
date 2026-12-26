@@ -13,7 +13,7 @@ its results differ from those of CasADi.
 | Files of CasADi | Saved functions from CasADi 3.8.2 or older (see [Load a model from another language](@ref)) |
 | Solver objects of CasADi | As SciML problems: `ODEProblem`, `NonlinearProblem`, `OptimizationProblem` (also of an `Opti` stack). In generated code through `solvers = CasADiCodegen.Solvers(...)`: `cvodes`, `idas`, `kinsol`, `fast_newton` with forward and reverse derivatives; `nlpsol` solvers, `Float64` only, forward and reverse; integrators with event functions, also with algebraic states, `Float64` only, forward only; `conic` solvers of quadratic problems. |
 | Linear algebra, not expanded | Matrix product, inner product, bilinear form, rank-one update, Frobenius, 1- and infinity norms, smallest and largest element, Kronecker product, `logsumexp`, determinant, inverse, linear solve |
-| Julia functions | `callback(f, name, sizes_in, sizes_out; jacobian)`, derivatives of any order from Julia functions or a backend |
+| Julia functions | `callback(f, name, sizes_in, sizes_out; jacobian)`, derivatives of any order from Julia functions or a backend; `callback(object, name)` for an object of a subtype of `Callback`, not in source files |
 | Julia models traced into CasADi | `traced` and `untraced` on `Traced` numbers; `traced_function` for the function of an `ODEProblem` or `NonlinearProblem`, in or out of place; `traced_problem` for the whole problem with an analytic Jacobian |
 | Functions of SciML problems | `ODEFunction`, `NonlinearFunction`, `SDEFunction`, `DiscreteFunction`, `ImplicitDiscreteFunction`, `OptimizationFunction` with generated derivatives, dense by default; `specialize`; the `build_function` keywords `chunk_size`, `split_above`, `optlevel`, `expand`, `cache` |
 | `ODEFunction` and `NonlinearFunction` | `sparse = true`: sparse Jacobian with `jac_prototype`; `inplace = false`: static arrays, also for `SDEFunction`, `DiscreteFunction` and `ImplicitDiscreteFunction`; in-place Jacobians also as `jac(u, p, t)`; symbol names as `sys`, further results as observed variables |
@@ -68,7 +68,7 @@ package is refused at build time with a message that names the function and the 
 |---|---|
 | Integrator `cvodes` or `idas`, rootfinder `kinsol` or `fast_newton`, solver of `nlpsol` or of `conic` (quadratic problem, which CasADi does not differentiate either) | A SciML solver through the option `solvers` (see [Run CasADi solver objects with SciML solvers](@ref)) |
 | Integrator `rk` or `collocation` with an event function | A solver through `Solvers(overrides = ...)` |
-| Subtype of `Callback` (a callback written as a Julia type, whose object CasADi keeps to itself) | `callback` with a Julia function |
+| A callback made with `CasADiNative.callback`, whose object CasADi keeps to itself | `callback` of this package |
 | `conic` with cone constraints; other classes such as a Functional Mock-up Unit (FMU) | None |
 | Matrix 2-norm without expansion | None: CasADi cannot evaluate it either |
 

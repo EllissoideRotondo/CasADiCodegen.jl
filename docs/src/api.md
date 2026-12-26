@@ -77,6 +77,7 @@ Base.ifelse(::CasADiCodegen.Traced, ::Real, ::Real)
 
 ```@docs
 CasADiCodegen.callback(::Any, ::AbstractString, ::Tuple, ::Tuple)
+CasADiCodegen.callback(::Callback, ::AbstractString, ::AbstractDict)
 ```
 
 ## SciML solvers inside a model
