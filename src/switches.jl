@@ -291,10 +291,8 @@ function mode_integrator(name::AbstractString, dae, modes, make_solver, make_eve
     @requires modes isa Pair "integrator \"$name\": modes must be a pair m => S of the modes and their switching functions"
     @requires switches isa Integer && switches >= 1 "integrator \"$name\": modes need switches, an upper bound on the number of switches, 1 or more"
     @requires !(grid && switch_times) "integrator \"$name\": switch_times needs a final time; a vector of times does not return the switch times"
-    if span !== nothing
-        t0, times = Float64(span[1]), grid ? Float64.(span[2]) : [Float64(span[2])]
-        @requires isfinite(t0) && !isempty(times) && all(isfinite, times) && (grid || times[1] != t0) "integrator \"$name\": the times must be finite and different"
-    end
+    t0, times = free ? (0.0, Float64[]) : (Float64(span[1]), grid ? Float64.(span[2]) : [Float64(span[2])])
+    @requires free || (isfinite(t0) && !isempty(times) && all(isfinite, times) && (grid || times[1] != t0)) "integrator \"$name\": the times must be finite and different"
     gate = free && haskey(dae, "zero") && !terminal
     augmented, k, nu = mode_model(name, dae, modes; gate)
     check_model(name, dae, nonsmooth; modes = modes.first)
