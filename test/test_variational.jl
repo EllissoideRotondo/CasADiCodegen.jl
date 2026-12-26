@@ -1,5 +1,5 @@
 # The variational equations against exact solutions and against derivatives of the flow.
-import ForwardDiff, SciMLBase, SparseArrays
+import ChainRulesCore, ForwardDiff, SciMLBase, SparseArrays
 using OrdinaryDiffEqVerner: Vern9
 
 ending(v, x0, p, t; options...) = variational_parts(v, SciMLBase.solve(SciMLBase.ODEProblem(v, x0, (0.0, t), p; options...), Vern9();
@@ -110,4 +110,21 @@ end
     # Two levels of calls.
     middle = CasadiFunction("middle", [x, p], [2 * called("is_diff_in", [false, true])(x, p)], Dict("never_inline" => true))
     @test_throws "\"called\"" variational(outer(middle, x, p))
+end
+
+# Bugs: a disabled derivative inside a solver gave a zero, and an argument whose derivative is zero was refused.
+@testset "disabled derivatives inside a solver and by a constant argument" begin
+    x, p, z = MX.sym("x"), MX.sym("p"), MX.sym("z")
+    square = CasadiFunction("square", [x], [x^2], Dict("is_diff_in" => [false], "never_inline" => true))
+    solved(a, b) = casadi.rootfinder("R", "newton", CasadiFunction("g", [z, x, p], [z^3 + z - square(a) - b]))
+    @test_throws "\"square\"" variational(CasadiFunction("f", [x, p], [-solved(x, p)(1.0, x, p)]))
+    by_state = CasadiFunction("f", [x, p], [-solved(p, x)(1.0, x, p)])
+    @test variational(by_state) isa CasADiCodegen.Codegen.Variational
+    @test_throws "by the parameters" variational(by_state; parameters = true)
+    integral = casadi.integrator("I", "rk", Dict("x" => z, "p" => p, "ode" => square(p) - z), 0, 1)
+    @test_throws "\"square\"" ChainRulesCore.rrule(CasADiCodegen.differentiable(CasadiFunction("f", [p], [integral(Dict{String,Any}("x0" => 1.0, "p" => p))["xf"]])), 2.0)[2](1.0)
+    product = CasadiFunction("product", [x, p], [x * p], Dict("is_diff_in" => [true, false], "never_inline" => true))
+    for (argument, value) in ((casadi.if_else(x > 1, 2.0, 1.0), 2.0), (x > 1, 1.0), (floor(x), 2.0), (sign(x) + 2, 3.0))
+        @test ending(variational(CasadiFunction("f", [x, p], [-product(x, argument)])), [2.5], [0.0], 1e-3).stm[1] ≈ exp(-value * 1e-3)
+    end
 end

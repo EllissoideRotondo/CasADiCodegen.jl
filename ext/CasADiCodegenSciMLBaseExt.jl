@@ -3605,7 +3605,9 @@ function multipliers_at(derivatives, x, lbx, ubx, lbg, ubg; size = 1.0, name = n
         values, lower, upper = [x; g], [lbx; lbg], [ubx; ubg]
         gaps = [(sides[k] == 1 ? upper[k] : lower[k]) - values[k] for k in active]
         moved = x + LinearAlgebra.pinv([Matrix(1.0LinearAlgebra.I, nx, nx); J][active, :]) * gaps
-        there, g_there, J_there = derivatives(moved)
+        nearby = try_derivatives(derivatives, moved)
+        nearby !== nothing && all(part -> all(isfinite, part), nearby) || continue
+        there, g_there, J_there = nearby
         candidate = multipliers(there, J_there, moved, lbx, ubx, g_there, lbg, ubg, ACTIVE_TOLERANCES[1], scale)
         residual(candidate, there, J_there) <= max(STATIONARITY_TOLERANCE, limit / 10) && return candidate
     end
@@ -3616,31 +3618,41 @@ function multipliers_at(derivatives, x, lbx, ubx, lbg, ubg; size = 1.0, name = n
     found
 end
 
+"The `derivatives(x)`, or `nothing` when they throw: a solver inside a function can fail away from the solution."
+function try_derivatives(derivatives, x)
+    try
+        derivatives(x)
+    catch err
+        err isa InterruptException && rethrow()
+        nothing
+    end
+end
+
 """
     objective_size(derivatives, x, lbx, ubx) -> Float64
 
 The size of the gradient of an objective near the point `x`: the norm at `x`, or the change of
 the gradient over a distance of the size of the unknowns when that is larger. The change comes
-from two points inside the bounds, at a hundredth of that distance. The size does not depend
-on the first guess of a solver. It is 1 when the gradient is zero or not finite, or when
-`derivatives` fails at the two points.
+from two points inside the bounds, at a hundredth of that distance. Where the gradient is not
+finite or `derivatives` fails, as outside the domain of a logarithm, the point on the other
+side of `x` serves, or one at a hundredth of each unknown. The size does not depend on the
+first guess of a solver. It is 1 when it is zero or not finite.
 """
 function objective_size(derivatives, x, lbx, ubx)
     gradient = first(derivatives(x))
     unknowns = max(1.0, LinearAlgebra.norm(x, Inf))
     size = LinearAlgebra.norm(gradient, Inf)
     for weight in (cos, sin)
-        step = [0.01 * unknowns * weight(k) for k in eachindex(x)]
-        there = [lbx[k] <= x[k] + step[k] <= ubx[k] ? x[k] + step[k] : clamp(x[k] - step[k], lbx[k], ubx[k]) for k in eachindex(x)]
-        distance = LinearAlgebra.norm(there - x, Inf)
-        distance > 0 || continue
-        change = try
-            LinearAlgebra.norm(first(derivatives(there)) - gradient, Inf)
-        catch err
-            err isa InterruptException && rethrow()
-            return 1.0      # a solver inside the objective can fail away from the solution
+        steps = [0.01 * weight(k) for k in eachindex(x)]
+        for step in (unknowns * steps, -unknowns * steps, abs.(x) .* steps)
+            there = [lbx[k] <= x[k] + step[k] <= ubx[k] ? x[k] + step[k] : clamp(x[k] - step[k], lbx[k], ubx[k]) for k in eachindex(x)]
+            distance = LinearAlgebra.norm(there - x, Inf)
+            distance > 0 || continue
+            nearby = try_derivatives(derivatives, there)
+            nearby !== nothing && all(isfinite, first(nearby)) || continue
+            size = max(size, LinearAlgebra.norm(first(nearby) - gradient, Inf) / distance * unknowns)
+            break
         end
-        size = max(size, change / distance * unknowns)
     end
     isfinite(size) && size > 0 ? size : 1.0
 end

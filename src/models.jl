@@ -101,7 +101,7 @@ end
 
 function (D::Differential)(e::SX)
     if casadi.is_valid_input(e) && casadi.is_dense(e)    # the structural zeros of a sparse matrix are not symbols
-        result = [casadi.is_equal(s, D.t) ? SX(1) : derivative_symbol(s) for s in elements(e)]
+        result = SX[casadi.is_equal(s, D.t) ? SX(1) : derivative_symbol(s) for s in elements(e)]
         return reshape(column(result), size(e)...)
     end
     s = filter(v -> !casadi.is_equal(v, D.t), symbols(e))
@@ -263,7 +263,7 @@ function System(equations::AbstractVector, t::SX; parameters::AbstractVector = S
     explicit = length(differential) == length(tops) && !isempty(tops) &&
         !casadi.depends_on(A, W) && casadi.sprank(casadi.sparsity(A)) == length(tops) && !switches_on(Ed, W)
     if explicit
-        @requires !casadi.is_constant(A) || rank(Matrix(casadi.DM(A))) == length(tops) "System: the equations do not determine the derivatives $(join(casadi.name.(tops), ", ")): their coefficient matrix is singular"
+        @requires !always_singular(A) "System: the equations do not determine the derivatives $(join(casadi.name.(tops), ", ")): their coefficient matrix is singular"
         b = casadi.substitute(Ed, W, SX.zeros(length(tops)))
         solved = elements(casadi.solve(A, -b))
         ode = elements(casadi.substitute(column(ode), W, column(solved)))
@@ -297,11 +297,33 @@ function check_names(names::Vector{String})
 end
 
 """
+    always_singular(A::SX) -> Bool
+
+Whether the square matrix `A` is singular at each of three points, for all values of its
+symbols in general. A matrix with a switch counts as regular, since its regular points can be
+elsewhere, and so does one that is not finite at the points.
+"""
+function always_singular(A::SX)
+    s = column(symbols(A))
+    isempty(s) || !switches_on(casadi.vec(casadi.densify(A)), s) || return false
+    f = CasADiCodegen.Function("matrix", [s], [casadi.densify(A)])
+    points = [casadi.DM(Float64[1 + sin(k * j) / 2 for j in 1:casadi.numel(s)]) for k in 1:3]
+    values = filter(M -> all(isfinite, M), [Matrix(f(point)) for point in points])
+    !isempty(values) && all(M -> rank(balanced(M)) < size(M, 1), values)
+end
+
+"The matrix `M` with its columns, then its rows, divided by their largest elements, so that the units of an unknown or an equation do not act on its rank."
+function balanced(M::Matrix{Float64})
+    scaled(M, dims) = M ./ map(s -> iszero(s) ? 1.0 : s, maximum(abs, M; dims))
+    scaled(scaled(M, 1), 2)
+end
+
+"""
     eliminate(r, numbers, candidates, isparameter) -> (r, numbers, eliminated)
 
 Solve each algebraic residual of `r` that contains one of the unknowns `candidates`
 linearly for that unknown, and substitute the solution into the other residuals, until no
-residual can be solved. The coefficient of the unknown must be a nonzero number, or, when
+residual can be solved. (See `solvable` for the choice of the unknown.) The coefficient of the unknown must be a nonzero number, or, when
 no residual has one, an expression of the parameters, the keys of `isparameter`. Return
 the remaining residuals, their equation numbers and the pairs `unknown => solution`, in
 which each solution is an expression of the remaining unknowns.
@@ -374,22 +396,25 @@ end
 
 Return an unknown `y` of `candidates` among the symbols `present` of `residual`, which has
 no derivative, such that `residual` is linear in `y` with the coefficient `a`. `kind` is
-`:number` for a nonzero number `a`, found first, `:parameters` for an expression of the
+`:number` for a nonzero number `a`, found first, of at least a tenth of the largest one, so
+that the elimination does not amplify rounding, `:parameters` for an expression of the
 parameters, and `:none` when no unknown qualifies.
 """
 function solvable(residual::SX, present::Vector{SX}, candidates::SymbolMap{Bool}, isparameter::SymbolMap{Bool})
     any(s -> origin(s)[2] > 0, present) && return (:none, residual, residual)
-    fallback = (:none, residual, residual)
-    for y in present
-        haskey(candidates, y) || continue
-        a = jacobian(residual, y)
-        if casadi.is_constant(a)
-            Float64(casadi.DM(a)) != 0 && !switches_on(residual, y) && return (:number, y, a)
-        elseif fallback[1] === :none && all(s -> haskey(isparameter, s), symbols(a)) && !switches_on(residual, y)
-            fallback = (:parameters, y, a)
-        end
+    unknowns = filter(y -> haskey(candidates, y), present)
+    isempty(unknowns) && return (:none, residual, residual)
+    coefficients = elements(jacobian(residual, column(unknowns)))
+    sizes = Float64[casadi.is_constant(a) ? abs(Float64(casadi.DM(a))) : 0.0 for a in coefficients]
+    linear = [k for k in eachindex(unknowns) if sizes[k] > 0 && !switches_on(residual, unknowns[k])]
+    if !isempty(linear)
+        k = linear[findfirst(k -> sizes[k] >= maximum(sizes[linear]) / 10, linear)]
+        return (:number, unknowns[k], coefficients[k])
     end
-    fallback
+    for (y, a) in zip(unknowns, coefficients)
+        casadi.is_constant(a) || !all(s -> haskey(isparameter, s), symbols(a)) || switches_on(residual, y) || return (:parameters, y, a)
+    end
+    (:none, residual, residual)
 end
 
 "The operations with a result that is constant between the jumps, so that a derivative of zero hides their operands."

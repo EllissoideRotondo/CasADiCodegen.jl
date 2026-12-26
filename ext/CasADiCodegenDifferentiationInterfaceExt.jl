@@ -16,7 +16,7 @@ end
 
 function CasADiCodegen.Codegen.backend_jacobian(f, backend::ADTypes.AbstractADType, shapes_in, sizes_out)
     sizes_in = map(prod, shapes_in)
-    stacked(z) = reduce(vcat, map(vec, CasADiCodegen.Codegen.results(f(pieces(z, shapes_in)...))))
+    stacked(z) = reduce(vcat, map(y -> y isa Number ? [y] : vec(y), CasADiCodegen.Codegen.results(f(pieces(z, shapes_in)...))))
     rows = pieces(1:sum(sizes_out), [(n,) for n in sizes_out])
     columns = pieces(1:sum(sizes_in), [(n,) for n in sizes_in])
     function (arguments...)

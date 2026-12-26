@@ -38,12 +38,14 @@ sum of such values. Its jumps are counted where it is made, so an index that is 
 not count again. `EXTREMUM` marks the result of a maximum or a minimum. `DISABLED` marks a
 value that depends on the inputs through a function whose options `is_diff_in` or
 `is_diff_out` disable that derivative; an operation whose derivative is zero, such as a
-comparison, drops the mark. `CONSTANT_PART` marks an argument of a call that has no
-derivative by the inputs, although other elements of the matrix from which it comes have one.
+comparison, drops the mark. `FLAT` marks a value whose derivative by the inputs is zero: a
+truth, a floor, an operation on such values only, or an argument of a call that does not read
+the elements of a matrix that depend on the inputs. A value has at most one of the marks
+`DISABLED` and `FLAT`.
 """
 const Known = @NamedTuple{inputs::BitSet, marks::UInt8}
 
-const WHOLE, EXTREMUM, DISABLED, CONSTANT_PART = 0x01, 0x02, 0x04, 0x08
+const WHOLE, EXTREMUM, DISABLED, FLAT = 0x01, 0x02, 0x04, 0x08
 
 const WHOLE_RESULTS = (:OP_LT, :OP_LE, :OP_EQ, :OP_NE, :OP_AND, :OP_OR, :OP_NOT, :OP_SIGN, :OP_FLOOR, :OP_CEIL, :OP_LOW, :OP_FIND)
 const WHOLE_ARITHMETIC = (:OP_ADD, :OP_SUB, :OP_MUL, :OP_NEG, :OP_TWICE, :OP_SQ, :OP_FABS, :OP_FMIN, :OP_FMAX, :OP_MMIN, :OP_MMAX, :OP_IF_ELSE_ZERO)
@@ -52,21 +54,26 @@ const EXTREMA = (:OP_FMIN, :OP_FMAX, :OP_MMIN, :OP_MMAX, :OP_NORMINF)
 whole(v::Known) = v.marks & WHOLE != 0
 extremum(v::Known) = v.marks & EXTREMUM != 0
 disabled(v::Known) = v.marks & DISABLED != 0
+flat(v::Known) = isempty(v.inputs) || v.marks & FLAT != 0
 "The mark `DISABLED` when one of the values `parts` has it."
 disabled_mark(parts) = any(disabled, parts) ? DISABLED : 0x00
 constant_value(values) = Known((NO_INPUTS, all(isinteger, values) ? WHOLE : 0x00))
 
 "The value whose parts are `parts`, such as the nonzeros of a result."
-joined_value(parts) = Known((joined([p.inputs for p in parts]), (all(whole, parts) ? WHOLE : 0x00) | (any(extremum, parts) ? EXTREMUM : 0x00) | disabled_mark(parts)))
+joined_value(parts) = known(joined([p.inputs for p in parts]), (all(whole, parts) ? WHOLE : 0x00) | (any(extremum, parts) ? EXTREMUM : 0x00), parts)
+
+"The value with the `inputs` and the `marks`, and with the mark `FLAT` or `DISABLED` that follows from `sources`, the values by which its derivative is not zero."
+known(inputs, marks, sources) = Known((inputs, marks | (isempty(inputs) ? 0x00 : all(flat, sources) ? FLAT : disabled_mark(sources))))
+
+"The places, among the `count` operands of the operation `op`, of those by which its derivative is zero: an element index, the condition of a selection, the sign operand of `copysign`."
+flat_operands(op::Symbol, count::Integer) = op === :OP_IF_ELSE_ZERO ? (1:1) : op === :OP_COPYSIGN ? (2:2) : index_operands(op, count)
 
 "The value of the operation `op` on `operands`."
 function operation_value(op::Symbol, operands::Vector{Known})
     op in TRUTH_PRESERVING && return joined_value(operands)
     is_whole = op in WHOLE_RESULTS || (op in WHOLE_ARITHMETIC && all(whole, operands))
-    # The derivative through a truth, a floor or an index is zero.
-    indices = index_operands(op, length(operands))
-    mark = op in WHOLE_RESULTS ? 0x00 : disabled_mark(v for (k, v) in enumerate(operands) if !(k in indices))
-    Known((joined([v.inputs for v in operands]), (is_whole ? WHOLE : 0x00) | (op in EXTREMA ? EXTREMUM : 0x00) | mark))
+    sources = op in WHOLE_RESULTS ? Known[] : operands[setdiff(eachindex(operands), flat_operands(op, length(operands)))]
+    known(joined([v.inputs for v in operands]), (is_whole ? WHOLE : 0x00) | (op in EXTREMA ? EXTREMUM : 0x00), sources)
 end
 
 """
@@ -222,7 +229,7 @@ function scan_function!(found::Vector{Switching}, g::casadi.Function, arguments:
         append!(found, inner)
         return results
     end
-    marked(v, enabled) = enabled || isempty(v.inputs) || v.marks & CONSTANT_PART != 0 ? v : Known((v.inputs, v.marks | DISABLED))
+    marked(v, enabled) = enabled || flat(v) ? v : Known((v.inputs, v.marks | DISABLED))
     arguments = Known[marked(v, casadi.is_diff_in(g, i - 1)) for (i, v) in enumerate(arguments)]
     inner = Switching[]
     class = casadi.class_name(g)
@@ -239,7 +246,7 @@ function scan_function!(found::Vector{Switching}, g::casadi.Function, arguments:
         outcomes = [scan_function!(inner, b, arguments[2:end], cache) for b in branches]
         map(1:casadi.n_out(g)) do j
             value = joined_value([o[j] for o in outcomes])
-            Known((joined([index.inputs, value.inputs]), value.marks))
+            known(joined([index.inputs, value.inputs]), value.marks & (WHOLE | EXTREMUM), [value])
         end
     elseif class in ("Map", "ThreadMap", "OmpMap")
         scan_function!(inner, casadi.info(g)["f"]::casadi.Function, arguments, cache)
@@ -251,12 +258,43 @@ function scan_function!(found::Vector{Switching}, g::casadi.Function, arguments:
             kind = interpolant_kind(g)
             kind === nothing || push!(inner, (op = :BSplineInterpolant, kind = kind, inputs = arguments[1].inputs))
         end
-        fill(Known((joined([v.inputs for v in arguments]), disabled_mark(arguments))), casadi.n_out(g))
+        arguments = Known[marked(v, !hidden) for (v, hidden) in zip(arguments, hidden_derivatives(g))]
+        fill(known(joined([v.inputs for v in arguments]), 0x00, arguments), casadi.n_out(g))
     end
     results = Known[marked(v, casadi.is_diff_out(g, j - 1)) for (j, v) in enumerate(results)]
     cache[key] = (inner, results)
     append!(found, inner)
     results
+end
+
+"""
+    hidden_derivatives(g) -> Vector{Bool}
+
+For each argument of `g`, whether the options of a function inside `g` disable derivatives of
+its results by that argument. `g` is a function without instructions, such as a rootfinder, an
+integrator or an optimization solver. The function that defines the problem has the names of the arguments of
+`g`, except for the unknown or the state, on which all arguments act, and the time of an
+integrator, which is not an argument.
+"""
+function hidden_derivatives(g::casadi.Function)
+    hidden = fill(false, casadi.n_in(g))
+    any(has_disabled, casadi.find_functions(g)) || return hidden
+    names = [casadi.name_in(g, i) for i in 0:casadi.n_in(g)-1]
+    parts = try
+        casadi.Function[casadi.oracle(g)]
+    catch err
+        err isa InterruptException && rethrow()
+        return fill!(hidden, true)      # not a solver object: nothing says which argument the function inside takes
+    end
+    "transition" in casadi.get_function(g) && push!(parts, casadi.get_function(g, "transition"))
+    for part in parts, i in 0:casadi.n_in(part)-1
+        name = casadi.name_in(part, i)
+        name in ("t", "index") && "adj_xf" in names && continue
+        any(disabled_results(part, i)) || continue
+        place = findfirst(==(name), names)
+        place === nothing ? fill!(hidden, true) : (hidden[place] = true)
+    end
+    hidden
 end
 
 "Scan the instructions of the SX function `g` (see `scan_function!`)."
@@ -325,13 +363,15 @@ function scan_matrix!(found::Vector{Switching}, g::casadi.Function, arguments::V
                 node = casadi.instruction_MX(g, k)
                 callee = casadi.which_function(node)
                 if length(operands) == casadi.n_in(callee)
+                    # Only a function that disables a derivative needs the elements that an argument reads.
+                    disables = get!(() -> any(has_disabled, (callee, casadi.find_functions(callee)...)), cache, (:disables, casadi.__hash__(callee)))
                     for (j, v) in enumerate(operands)
-                        casadi.is_diff_in(callee, j - 1) || isempty(v.inputs) || disabled(v) || reads_input(casadi.dep(node, j - 1), g, arguments) ||
-                            (operands[j] = Known((v.inputs, v.marks | CONSTANT_PART)))
+                        !disables || flat(v) || disabled(v) || reads_input(casadi.dep(node, j - 1), g, arguments) ||
+                            (operands[j] = Known((v.inputs, v.marks | FLAT)))
                     end
                 end
                 called = length(operands) == casadi.n_in(callee) ? scan_function!(found, callee, operands, cache) :
-                         fill(Known((joined([v.inputs for v in operands]), disabled_mark(operands))), length(o))
+                         fill(known(joined([v.inputs for v in operands]), 0x00, operands), length(o))
                 foreach(((j, s),) -> s >= 0 && (work[s] = called[j]), enumerate(o))
             else
                 if op === :OP_BSPLINE && !isempty(operands[1].inputs)

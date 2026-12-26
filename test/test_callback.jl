@@ -100,6 +100,16 @@ end
     @test_throws "DifferentiationInterface" CasADiCodegen.Codegen.backend_jacobian(sin, :none, (1,), (1,))
 end
 
+# Bugs: the backend failed for a function that returns a number, and an empty matrix lost its shape in CasADi.
+@testset "a number as the result and an empty matrix as an argument" begin
+    x = MX.sym("x", 2)
+    norm2 = callback(v -> sqrt(v[1]^2 + v[2]^2), "norm2", (2,), (1,); jacobian = ADTypes.AutoForwardDiff())
+    slope = CasADiCodegen.Function("slope", [x], [casadi.densify(casadi.jacobian(norm2(x), x))])
+    @test Matrix(slope([3.0, 4.0])) ≈ [0.6 0.8]
+    shapes = callback((A, v) -> v .+ size(A), "shapes", ((0, 3), 2), (2,))
+    @test Matrix(shapes(casadi.DM(0, 3), [4.0, 2.0])) == [4.0; 5.0;;]
+end
+
 @testset "derivatives of any order from a chain of Julia functions" begin
     M = CallbackModels
     curve = callback(M.curve, "curve", (1,), (3,); jacobian = (M.curve1, M.curve2, M.curve3))

@@ -145,6 +145,12 @@ end
         @test extension.objective_size(slope(size), [1.0], [-Inf], [Inf]) ≈ size rtol = 1e-6
         @test extension.objective_size(slope(size), [1.0], [1.0], [1.0]) == 1.0
     end
+    # Bug: a gradient that is not finite on one side of the solution made the size 1.
+    logarithm(x) = ([0.0, 1e-9 * (x[2] > 0 ? log(x[2] / 1e-3) : NaN)], zeros(0), zeros(0, 2))
+    @test 1e-10 < extension.objective_size(logarithm, [1.0, 1e-3], [-Inf, -Inf], [Inf, Inf]) < 1e-5
+    # Bug: a gradient that is not finite at the bound itself ended in an error.
+    removable(x) = ([x[1] == 0 ? NaN : 2.0], zeros(0), zeros(0, 1))
+    @test_logs (:warn, r"not a solution") @test extension.multipliers_at(removable, [1e-5], [0.0], [Inf], Float64[], Float64[]; size = 1.0, name = "early") == ([0.0], Float64[])
     # A function that has no value away from the solution.
     @test extension.objective_size(x -> x == [1.0] ? slope(1e-8)(x) : error("no root"), [1.0], [-Inf], [Inf]) == 1.0
     # Ipopt accepts a first guess where the gradient is less than its tolerance, whatever the solution.

@@ -136,6 +136,16 @@ end
     end
 end
 
+# Bug: the second derivative of the residual is infinite at the first guess, and the partials of the root were NaN.
+@testset "dual numbers through an iterate without second derivatives" begin
+    z, p, a, b = MX.sym("z"), MX.sym("p"), MX.sym("a"), MX.sym("b")
+    R = casadi.rootfinder("R", "newton", CasADiCodegen.Function("r", [z, p], [z + z^1.5 - p]))
+    g = build_function(CasADiCodegen.Function("f", [a, b], [R(a, b)]); nonzeros = true, expression = Val{false}, expand = false)
+    root(t) = only(only(g([zeros(typeof(t), 1)], ([zero(t)], [t]))))
+    @test ForwardDiff.derivative(root, 2.0) ≈ 1 / 2.5 rtol = 1e-12
+    @test ForwardDiff.derivative(t -> ForwardDiff.derivative(root, t), 2.0) ≈ -0.75 / 2.5^3 rtol = 1e-10
+end
+
 @testset "a singular Jacobian in the rootfinder newton" begin
     z, p, a, b = MX.sym("z", 2), MX.sym("p"), MX.sym("a", 2), MX.sym("b")
     residual = CasADiCodegen.Function("r", [z, p], [vcat(z[1] * z[2] - p, z[1]^2 + z[2]^2 - 3p)])

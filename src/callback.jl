@@ -75,8 +75,8 @@ casadi.get_sparsity_out(cb::RecordedCallback, i) = pattern(cb.call.shapes_out[i+
 
 function casadi.eval_(cb::RecordedCallback, arg)
     call = cb.call
-    # An input that is a structural zero has no values to shape; no function reads it.
-    y = results(cb.evaluate((n == 0 ? Float64[] : shaped(casadi.nonzeros(a), dims)
+    # An input that is a structural zero has no values to shape; no function reads it. An empty matrix has a shape.
+    y = results(cb.evaluate((n == 0 ? (prod(dims) == 0 ? zeros(dims) : Float64[]) : shaped(casadi.nonzeros(a), dims)
                              for (a, dims, n) in zip(arg, call.shapes_in, call.nnz_in))...))
     positions, returned = returned_positions(call)
     returned == 0 || length(y) == returned || throw(DimensionMismatch(count_message(call, returned) * string(length(y))))

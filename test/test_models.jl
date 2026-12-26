@@ -139,6 +139,31 @@ end
     @test any(s -> casadi.is_equal(s, D(z)), unknowns(sys))
 end
 
+# Bug: the elimination divided by a coefficient that was small beside the others, and lost all digits.
+@testset "a small coefficient is not solved for" begin
+    t, x, y, w = SX.sym("t"), SX.sym("x"), SX.sym("y"), SX.sym("w")
+    D = Differential(t)
+    for e in (1e-9, 1e-12, 1e-17)
+        sys = System([D(x) ~ -x + y, e * y + w ~ x, y + w ~ 2x], t)
+        rate = zeros(1)
+        SciMLBase.ODEProblem(sys, [x => 1.0], (0.0, 1.0)).f(rate, [1.0], Float64[], 0.0)
+        @test rate ≈ [e / (1 - e)] atol = 1e-15
+    end
+end
+
+# Bugs: units decided whether the coefficient matrix of the derivatives was singular, and one with parameters was not checked.
+@testset "the coefficients of the derivatives" begin
+    t, V, w, m = SX.sym("t"), SX.sym("V"), SX.sym("w"), SX.sym("m")
+    D = Differential(t)
+    sys = System([1e-15 * D(V) ~ -V / 1e6, 10 * D(w) ~ -w], t)
+    rates = zeros(2)
+    SciMLBase.ODEProblem(sys, [V => 1.0, w => 1.0], (0.0, 1.0)).f(rates, [1.0, 1.0], Float64[], 0.0)
+    @test rates ≈ [-1e9, -0.1]
+    @test_throws "singular" System([m * (D(V) + D(w)) ~ -V, m * (D(V) + D(w)) ~ -w], t; parameters = [m])
+    @test System([m * D(V) + D(w) ~ -V, D(V) + D(w) ~ -w], t; parameters = [m]) isa System
+    @test size(D(SX(0, 1))) == (0, 1)
+end
+
 @testset "models that System refuses" begin
     t, x, y, k = SX.sym("t"), SX.sym("x"), SX.sym("y"), SX.sym("k")
     D = Differential(t)

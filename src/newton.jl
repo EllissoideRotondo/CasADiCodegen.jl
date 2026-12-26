@@ -45,7 +45,8 @@ Jacobian with at most a quarter of its elements stored, and at least
 allocates no memory after the first one of a task. Number types other than
 `Float64`, such as dual numbers, go through the same iteration. The tests of convergence see
 only the values of dual numbers, so one more step for each order of derivatives follows; it
-gives the partials of the root, also when the first guess is the root. A step that is not
+gives the partials of the root, also when the first guess is the root or the partials of an
+iterate are not finite. A step that is not
 finite, from a singular Jacobian, ends the iteration as a failure. At a root with a
 singular Jacobian, `Float64` numbers give the root, as in CasADi, and dual numbers fail,
 because the root has no derivatives; with the option `error_on_fail` off they give NaN.
@@ -155,6 +156,10 @@ finite_parts(x::T) where {T} = finite_fields(x, Val(fieldcount(T)))
 finite_fields(x, ::Val{0}) = true
 finite_fields(x, ::Val{N}) where {N} = finite_fields(x, Val(N - 1)) && finite_parts(getfield(x, N))
 
+"The value of `x` without the partials of a dual number."
+plain(x::Union{AbstractFloat,Integer}) = x
+plain(x) = plain(getfield(x, 1))
+
 "The number of nested levels of dual numbers in the number type `T`: 0 for a plain number."
 derivative_order(::Type{<:Union{AbstractFloat,Integer}}) = 0
 derivative_order(::Type{T}) where {T<:Real} = 1 + maximum(derivative_order(P) for P in T.parameters if P isa Type && P <: Real; init = 0)
@@ -165,7 +170,7 @@ function (s::NewtonCall)(arguments::Vararg{Any,N}) where {N}
     foreach(copyto!, m.inputs, arguments)
     at(x) = ntuple(i -> i == s.iin ? x : m.inputs[i], Val(N))
     copyto!(m.x, m.inputs[s.iin])
-    iteration, success, converged, corrections = 0, true, false, derivative_order(T)
+    iteration, success, converged, corrections, restarted = 0, true, false, derivative_order(T), false
     while true
         # Loop invariant: `m.x` is the iterate after `iteration` evaluations of the Jacobian.
         if iteration >= s.max_iter && !converged
@@ -190,6 +195,12 @@ function (s::NewtonCall)(arguments::Vararg{Any,N}) where {N}
         converged = converged || (s.abstol_step != Inf && abstol_step <= s.abstol_step)
         if converged
             corrections == 0 && break
+            if !restarted && all(isfinite, m.x) && !all(finite_parts, m.x)
+                # The partials of the root do not depend on those of the iterates, which the second derivatives can make infinite.
+                m.x .= plain.(m.x)
+                restarted = true
+                continue
+            end
             corrections -= 1
             m.x .-= m.f
             continue
