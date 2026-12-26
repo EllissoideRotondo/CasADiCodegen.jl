@@ -338,11 +338,15 @@ function mode_integrator(name::AbstractString, dae, modes, make_solver, make_eve
             X, from = r["xf"], stop
             has_quad && (total = total + r["qf"])
             at = vertcat([checked_modes(f, name, X, p_value, Front.MX(stop)), (has_quad ? [total] : Front.MX[])...])
-            foreach(i -> times[i] == stop && (columns[i] = at), eachindex(times))
+            for i in eachindex(times)
+                times[i] == stop && (columns[i] = at)
+            end
         end
     end
     initial = has_quad ? vertcat([x0, Front.MX(casadi.DM(zeros(nq)))]) : x0
-    foreach(i -> times[i] == t0 && (columns[i] = initial), eachindex(times))
+    for i in eachindex(times)
+        times[i] == t0 && (columns[i] = initial)
+    end
     M = horzcat(columns)
     Front.Function(String(name), [x0, q...], has_quad ? [M[1:n, :], M[n+1:n+nq, :]] : [M], names_in, has_quad ? ["xf", "qf"] : ["xf"])
 end

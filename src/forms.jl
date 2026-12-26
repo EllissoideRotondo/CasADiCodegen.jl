@@ -25,9 +25,9 @@ function outofplace_name(name::Symbol)
     text = string(name)
     @requires endswith(text, "!") && Base.isidentifier(chop(text)) "the name of the in-place function must end with \"!\", got \"$name\""
     base = Symbol(chop(text))
-    # Each module defines `eval` and `include`. A reserved word does not parse as a name, and Julia 1.12
+    # Each module defines `eval` and `include`, and a name of underscores only cannot be read. A reserved word does not parse as a name, and Julia 1.12
     # writes it without quotes; lowering refuses the other names that the syntax reserves.
-    definable = !(base in (:eval, :include)) && Meta.parse(string(base); raise = false) === base && !Meta.isexpr(Meta.lower(@__MODULE__, :(function $base(x) end)), :error)
+    definable = !(base in (:eval, :include)) && !all(==('_'), chop(text)) && Meta.parse(string(base); raise = false) === base && !Meta.isexpr(Meta.lower(@__MODULE__, :(function $base(x) end)), :error)
     @requires definable "a Julia function cannot have the name `$base`; pass another `name`"
     base
 end
