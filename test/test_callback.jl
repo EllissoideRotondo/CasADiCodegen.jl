@@ -406,8 +406,19 @@ end
         emitted(CasadiFunction("f", [s], [c(s)]), [zeros(1)], ([1.5],))[1])
     @test_throws "failed with the code 3" call(true, 3)
     @test_throws "must return an integer" call(true, nothing)
+    @test_throws "must return an integer" call(true, 0.5)
+    @test call(true, 0.0) == [0.0]                           # CasADi takes it as success
+    @test_throws "must return a vector with one entry per result" call(false, 2.0)
+    @test_throws "must return a vector with one entry per result" call(false, (2.0,))
     @test_throws "must return 1 results, got 2" call(false, [1.0, 2.0])
     @test_throws "result 1 must have the size (1, 1), got (2, 1)" call(false, [[1.0, 2.0]])
+    # Regression: the size of a result without nonzeros was not compared, and a BigFloat was rounded.
+    empty = CasADiCodegen.Codegen.CallbackObject("empty", FailingCallback(false, [zeros(3)]), false, casadi.Sparsity[], [casadi.Sparsity(2, 2)])
+    @test_throws "result 1 must have the size (2, 2), got (3, 1)" empty()
+    scalar = casadi.Sparsity.dense(1, 1)
+    one_result = CasADiCodegen.Codegen.CallbackObject("scalar", FailingCallback(false, [2.0]), false, [scalar], [scalar])
+    @test one_result([1.0f0]) == one_result([1]) == [2.0]
+    @test_throws "define eval_buffer" one_result([big(1.0)])
 end
 
 "The exponential of a small matrix as a Taylor series, for any number type."

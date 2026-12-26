@@ -121,8 +121,11 @@ package is refused at build time with a message that names the function and the 
   graph that CasADi returns, so it gives the same zeros. `gradient` and `jtimes` are
   correct, and so is the Jacobian after `densify(A)`.
 - The C code of CasADi 3.8.2 for `blazing_spline` can return zero at an inner knot that occurs
-  several times; the generated code returns the limit from the right. Dual numbers also have
-  the derivatives of the spline by its coefficients and knots, for which CasADi gives zeros.
+  several times. At the second knot, it returns another value than next to the knot, unless the
+  first knot occurs at least four times. The generated code returns the limit from the right at
+  both. It refuses a dimension with fewer than 8 knots, for which the C code reads outside its
+  arrays. Dual numbers also have the derivatives of the spline by its coefficients and knots,
+  for which CasADi gives zeros.
 - CasADi 3.8.2 misses a `cvodes` event that falls on an output time, so the state does
   not jump there or later. The replacing code (see
   [Replace an integrator that has events](@ref)) applies the event and returns the state
@@ -148,7 +151,9 @@ casadi.generate(generator)
 ```
 
 A library written by hand gives `fwd1_f` the arguments of `f`, its results and one direction
-per argument, in this order. It can use `jac_f` only with `jac_f_sparsity_out`.
+per argument, in this order. Without sparsity functions for `fwd1_f`, its directions and results
+have the sparsity patterns of the arguments and results of `f`. The library can use `jac_f` only
+with `jac_f_sparsity_out`.
 
 ## Threads
 

@@ -414,6 +414,27 @@ const CUBIC_POINTS = [[0.4, 0.3, 4.2, 0.7, 1.1], [1.0, 0.5, 5.0, 0.2, 2.0], [0.0
         @test slopes[k] ≈ (moved(1e-5) - moved(-1e-5)) / 2e-5 rtol = 1e-7
         @test agree(vec(ForwardDiff.hessian(p -> value([p; stacked[3:end]]), nz[1])), mx_casadi(expected, nz)[3]; rtol = 1e-9)
     end
+    # Regression: fewer than eight knots were read beyond the end of the arrays.
+    @testset "the smallest number of knots" begin
+        x, c = MX.sym("x"), MX.sym("c", 4)
+        knots, nz = [[0.0, 1, 2, 3, 4, 5, 6, 7]], [[3.25], [1.0, -2.0, 0.5, 3.0]]
+        f = with_derivatives(spline(knots)(x, c), x, c)
+        @test all_agree(evaluated(native(f), f, nz), mx_casadi(oracle(knots), nz); rtol = 1e-10)
+        for n in 5:7
+            short = [collect(1.0:n)]
+            c = MX.sym("c", n - 4)
+            @test_throws "at least 8 knots" native(CasADiCodegen.Function("f", [x, c], [spline(short)(x, c)]))
+        end
+    end
+    # Regression: at the second knot, all basis functions of degree 0 were one.
+    @testset "the second knot, repeated $m times" for m in 1:4
+        x, c = MX.sym("x"), MX.sym("c", 8)
+        knots = [[fill(-1.0, m - 1); -1.0 .+ 0.3 .* (m == 1 ? (-1:10) : (0:12-m))]]
+        second = knots[1][2]
+        f = with_derivatives(spline(knots)(x, c), x, c)
+        at(p) = evaluated(native(f), f, [[p], coefficients(knots)])
+        @test all_agree(at(second), at(second + 1e-9); rtol = 1e-6)
+    end
     @testset "switches at repeated knots" begin
         repeated(m) = [[zeros(4); fill(1.0, m); fill(3.0, 4)]]
         kind(knots, order) = (f = spline(knots); foreach(_ -> f = only(filter(g -> casadi.class_name(g) == "BlazingSplineFunction", casadi.find_functions(casadi.jacobian(f)))), 1:order); K.blazing_spline_kind(f))
@@ -490,7 +511,7 @@ nested_values(f, u) = ForwardDiff.jacobian(w -> vec(ForwardDiff.jacobian(f, w)),
         @test isequal(written(f, values), mx_casadi(f, values))
         dual = ForwardDiff.Dual(0.4, 1.0)
         @test_throws "has no derivative of \"model\"" g([fill(dual, 2), fill(dual, 0)], ([dual, dual], [dual]))
-        @test_throws "takes Float64 and dual numbers only" K.external_call(external).f(Float32[1, 2], [1.0])
+        @test_throws "takes Float64 and dual numbers of Float64 only" K.external_call(external).f(Float32[1, 2], [1.0])
         # The input `q` is an upper triangular matrix, and the third result has a structural zero.
         @testset "derivatives from $label" for (label, count) in (("Jacobians", 1), ("directions", 2))
             a, q = SX.sym("a", 2), SX.sym("q", casadi.Sparsity.upper(2))
@@ -543,6 +564,39 @@ nested_values(f, u) = ForwardDiff.jacobian(w -> vec(ForwardDiff.jacobian(f, w)),
         run(`$compiler -shared -fPIC $(joinpath(directory, "cube.c")) -o $(joinpath(directory, "libcube.so"))`)
         cube = native(casadi.external("cube", joinpath(directory, "libcube.so")))
         @test ForwardDiff.derivative(x -> cube([[x]], ([x],))[1][1], 2.0) == 12.0
+        # Regression: `fwd1_f` without patterns of its own was refused when `f` has a sparse argument or result.
+        write(joinpath(directory, "corner.c"), """
+            static const long long upper[] = {2, 2, 0, 1, 3, 0, 0, 1}, lower_left[] = {2, 2, 0, 1, 1, 1};
+            const long long* corner_sparsity_in(long long i) { return upper; }
+            const long long* corner_sparsity_out(long long i) { return lower_left; }
+            int corner(const double** arg, double** res, long long* iw, double* w, int mem) { const double* u = arg[0]; res[0][0] = u[0] * u[1] + u[2] * u[2]; return 0; }
+            int fwd1_corner(const double** arg, double** res, long long* iw, double* w, int mem) {
+                const double *u = arg[0], *d = arg[2];
+                res[0][0] = d[0] * u[1] + u[0] * d[1] + 2 * u[2] * d[2];
+                return 0;
+            }
+            """)
+        run(`$compiler -shared -fPIC $(joinpath(directory, "corner.c")) -o $(joinpath(directory, "libcorner.so"))`)
+        corner = K.ExternalCall("corner", joinpath(directory, "libcorner.so"), [3], [1])
+        @test ForwardDiff.gradient(u -> only(corner(u)[1]), [2.0, 3.0, 5.0]) == [3.0, 2.0, 10.0]
+        # Compiled code has the precision of Float64.
+        slope_of(T) = ForwardDiff.derivative(x -> bare_cube([x])[1][1], T(2))
+        bare_cube = K.ExternalCall("cube", joinpath(directory, "libcube.so"), [1], [1])
+        @test slope_of(Float32) == slope_of(Int) == 12.0
+        @test_throws "takes Float64 and dual numbers of Float64 only" slope_of(BigFloat)
+        # A derivative function with other numbers of arguments or results.
+        for (name, prefix, count, expected) in (("fewer", "fwd1_", "n_in", 3), ("many", "fwd1_", "n_out", 1), ("block", "jac_", "n_in", 2))
+            write(joinpath(directory, "$name.c"), """
+                static const long long scalar[] = {1, 1, 1};
+                int $name(const double** arg, double** res, long long* iw, double* w, int mem) { res[0][0] = arg[0][0]; return 0; }
+                long long $prefix$(name)_$count(void) { return 5; }
+                const long long* $prefix$(name)_sparsity_out(long long i) { return scalar; }
+                int $prefix$name(const double** arg, double** res, long long* iw, double* w, int mem) { res[0][0] = 1; return 0; }
+                """)
+            run(`$compiler -shared -fPIC $(joinpath(directory, "$name.c")) -o $(joinpath(directory, "lib$name.so"))`)
+            wrong = K.ExternalCall(name, joinpath(directory, "lib$name.so"), [1], [1])
+            @test_throws "\"$prefix$(name)_$count\" gives 5, and the derivative of \"$name\" needs $expected" ForwardDiff.derivative(x -> wrong([x])[1][1], 2.0)
+        end
         # Regression: a refused memory object went to the function as the place -1.
         write(joinpath(directory, "busy.c"), """
             int busy_checkout(void) { return -1; }

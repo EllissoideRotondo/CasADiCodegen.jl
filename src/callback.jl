@@ -250,19 +250,20 @@ function buffer_results(c::CallbackObject, arguments)
     arg = Vector{T}[Vector{T}(vec(a)) for a in arguments]
     res = Vector{T}[zeros(T, casadi.nnz(s)) for s in c.sparsity_out]
     flag = casadi.eval_buffer(c.object, arg, res)
-    flag isa Integer || throw(ArgumentError("callback \"$(c.name)\": eval_buffer must return an integer, 0 for success, got $(repr(flag))"))
+    flag isa Real && isinteger(flag) || throw(ArgumentError("callback \"$(c.name)\": eval_buffer must return an integer, 0 for success, got $(repr(flag))"))
     flag == 0 || error("callback \"$(c.name)\": eval_buffer failed with the code $flag")
     returned_results(filter(!isempty, res))
 end
 
 function matrix_results(c::CallbackObject, arguments)
-    all(a -> eltype(a) <: Union{AbstractFloat,Integer}, arguments) || throw(ArgumentError(
+    all(a -> promote_type(Float64, eltype(a)) === Float64, arguments) || throw(ArgumentError(
         "callback \"$(c.name)\": eval_ takes matrices of Float64 only; define eval_buffer for other number types, got $(join(unique(map(eltype, arguments)), ", "))"))
     arg = casadi.DM[casadi.DM(s, Vector{Float64}(vec(a))) for (s, a) in zip(c.sparsity_in, arguments)]
     values = casadi.eval_(c.object, arg)
+    values isa AbstractArray && !(values isa casadi.DM) || throw(ArgumentError("callback \"$(c.name)\": eval_ must return a vector with one entry per result, got $(repr(values))"))
     length(values) == length(c.sparsity_out) || throw(DimensionMismatch(
         "callback \"$(c.name)\": eval_ must return $(length(c.sparsity_out)) results, got $(length(values))"))
-    returned_results([result_nonzeros(c, o, v) for (o, v) in enumerate(values) if casadi.nnz(c.sparsity_out[o]) > 0])
+    returned_results(filter(!isempty, [result_nonzeros(c, o, v) for (o, v) in enumerate(values)]))
 end
 
 # CasADi projects a result on the pattern of the output, and refuses one of another size.

@@ -18,10 +18,12 @@ returns a tuple with the nonzeros of each result, and allocates no memory. The a
 CasADi computes from the others, the inverse knot spans and the coefficients of the
 derivatives, are not read.
 
-The basis is that of `casadi_nd_boor_eval`: the spline is zero outside its knots. At an inner
-knot that occurs several times, the value is the limit from the right, where the C code of
-CasADi can give zero. Dual numbers have true derivatives by the coefficients and by the knots,
-which CasADi does not differentiate.
+The basis is that of `casadi_nd_boor_eval`: the spline is zero outside its knots. At a knot,
+the value is the limit from the right, and at the last knot from the left. The C code of CasADi
+can give zero at an inner knot that occurs several times, and gives another value at the second
+knot when the first knot occurs fewer than four times. A dimension has 8 knots or more. Dual
+numbers have true derivatives by the coefficients and by the knots, which CasADi does not
+differentiate.
 """
 struct BlazingSpline{N,D,K<:Union{Int,Vector{Float64}}}
     name::String
@@ -30,6 +32,7 @@ struct BlazingSpline{N,D,K<:Union{Int,Vector{Float64}}}
     lookup::Vector{Int}
     function BlazingSpline{N,D}(name, knots::K, offsets, lookup) where {N,D,K<:Union{Int,Vector{Float64}}}
         @requires 0 <= D <= 2 && length(offsets) == N + 1 && length(lookup) == N "the tables of the spline \"$name\" do not agree with its $N dimensions and the derivative order $D"
+        @requires all(>=(8), diff(offsets)) "the spline \"$name\" needs at least 8 knots in each dimension, which give four basis functions; got $(join(diff(offsets), ", "))"
         new{N,D,K}(name, knots, offsets, lookup)
     end
 end
@@ -57,14 +60,12 @@ derivatives of order `k`, for `k` from 0 to `D`.
 @inline function cubic_basis(t, base, n, x, mode, ::Val{D}) where {D}
     place = Helpers.low(t, base + 3, n - 6, x, mode)
     start = min(place, n - 8)
-    # The knots of the span, which are `n` or more only for a spline of fewer basis functions than four.
     k = ntuple(i -> (@inbounds t[base+start+i]), Val(8))
-    at, first_knot, second, last_knot = Helpers.primal(x), Helpers.primal(t[base+1]), Helpers.primal(t[base+2]), Helpers.primal(t[base+n])
+    at, first_knot, last_knot = Helpers.primal(x), Helpers.primal(t[base+1]), Helpers.primal(t[base+n])
     left, right = Helpers.primal(t[base+place+3]), Helpers.primal(t[base+place+4])
     T = float(promote_type(typeof(x), eltype(t)))
     o, z = one(T), zero(T)
     constant = !(first_knot <= at <= last_knot) ? (z, z, z, z) :
-               at == second ? (o, o, o, o) :
                at != last_knot && right == at && left < at ? (z, z, o, z) : (z, z, z, o)
     linear = raise(constant, k, x, Val(1))
     quadratic = raise(linear, k, x, Val(2))

@@ -132,7 +132,7 @@ end
 function (e::ExternalCall)(arguments::Vararg{Any,N}) where {N}
     if !all(a -> eltype(a) === Float64, arguments)
         T = promote_type(Float64, map(eltype, arguments)...)
-        @requires is_dual(T) "\"$(e.name)\" is compiled code, which takes Float64 and dual numbers only; got $(join(unique(map(eltype, arguments)), ", "))"
+        @requires is_dual(T) && value_type(T) === Float64 "\"$(e.name)\" is compiled code, which takes Float64 and dual numbers of Float64 only; got $(join(unique(map(eltype, arguments)), ", "))"
         return dual_call(e, T, arguments)
     end
     compiled_results(e, arguments)
@@ -169,6 +169,9 @@ end
 # Dual numbers. The fields `value` and `partials` are those of ForwardDiff.jl, as in the helper `primal`
 # of generated code, so the package needs no dependency.
 is_dual(::Type{T}) where {T} = isconcretetype(T) && hasfield(T, :value) && hasfield(T, :partials)
+
+"The type of the values of the dual numbers `T`, which can be nested, or else `T`."
+value_type(::Type{T}) where {T} = is_dual(T) ? value_type(fieldtype(T, :value)) : T
 
 """
     ExternalDerivative
@@ -215,25 +218,31 @@ with those of `e`.
         found === nothing || return found::ExternalDerivative
         handle = Libdl.dlopen(e.library)
         symbol(name) = Libdl.dlsym(handle, name; throw_error = false)
-        # The size and the nonzeros of each input or output; a vector of the nonzeros when the library has no pattern.
-        function patterns(name, suffix, counts)
+        # The size and the nonzeros of each input or output, which are `known` when the library has no pattern.
+        function patterns(name, suffix, known)
             pattern = symbol(name * suffix)
-            pattern === nothing && return [(n, collect(1:n)) for n in counts]
-            map(eachindex(counts)) do k
+            pattern === nothing && return known
+            map(eachindex(known)) do k
                 p = ccall(pattern, Ptr{Clonglong}, (Clonglong,), k - 1)
                 p == C_NULL && error("the library $(e.library) has no pattern $k in \"$name$suffix\"")
                 pattern_elements(p)
             end
         end
-        ins, outs = patterns(e.name, "_sparsity_in", e.nnz_in), patterns(e.name, "_sparsity_out", e.nnz_out)
+        vectors(counts) = [(n, collect(1:n)) for n in counts]
+        ins, outs = patterns(e.name, "_sparsity_in", vectors(e.nnz_in)), patterns(e.name, "_sparsity_out", vectors(e.nnz_out))
         jacobian = "jac_" * e.name
         blocks = symbol(jacobian) !== nothing && symbol(jacobian * "_sparsity_out") !== nothing
         name = blocks ? jacobian : "fwd1_" * e.name
         symbol(name) === nothing && error("the library $(e.library) has no derivative of \"$(e.name)\" for dual numbers: it needs \"$jacobian\" with \"$(jacobian)_sparsity_out\", or \"fwd1_$(e.name)\"")
         sources = blocks ? [ins; outs] : [ins; outs; ins]
         pairs = blocks ? [(o, i) for o in eachindex(outs) for i in eachindex(ins)] : [(o, 0) for o in eachindex(outs)]
-        inputs = patterns(name, "_sparsity_in", map(length ∘ last, sources))
-        results = patterns(name, "_sparsity_out", blocks ? zeros(Int, length(pairs)) : e.nnz_out)
+        for (suffix, expected) in (("_n_in", length(sources)), ("_n_out", length(pairs)))
+            count = symbol(name * suffix)
+            given = count === nothing ? expected : Int(ccall(count, Clonglong, ()))
+            given == expected || error("the library $(e.library) has a derivative function with other arguments or results: \"$name$suffix\" gives $given, and the derivative of \"$(e.name)\" needs $expected")
+        end
+        inputs = patterns(name, "_sparsity_in", sources)
+        results = patterns(name, "_sparsity_out", blocks ? vectors(zeros(Int, length(pairs))) : outs)
         call = ExternalCall(name, e.library, map(length ∘ last, inputs), map(length ∘ last, results))
         agree = all(((a, b),) -> a[1] == b[1], zip(inputs, sources)) &&
                 all(((r, (o, i)),) -> r[1] == outs[o][1] * (i == 0 ? 1 : ins[i][1]), zip(results, pairs))
