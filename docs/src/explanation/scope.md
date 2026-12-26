@@ -9,7 +9,7 @@ its results differ from those of CasADi.
 |---|---|
 | Scalar (SX) functions | Every scalar operation of CasADi 3.8.2 (below) |
 | Matrix (MX) functions, not expanded | Elementwise operations, slices, joins, splits, transpose, reshape, projection (change of sparsity pattern), assignment to chosen nonzeros, reads at computed indices, interval search in a grid, `monitor`, calls of SX and MX functions, `map`, `mapaccum`, `fold`; `if_else` and `conditional` with `short_circuit = true` run only the selected branch |
-| Special functions that CasADi runs as compiled code | Interpolants `linear` and `bspline`, the B-spline node, `einstein`, `kron_contract`, `repsum`, `convexify`, `attachAssert`, `printme`, `dump`, `lift`, `find`, `map` (serial, threads or OpenMP) as one loop, external functions (`Float64` only), rootfinder `newton`, integrators `rk` and `collocation` with first- and second-order sensitivities |
+| Special functions that CasADi runs as compiled code | Interpolants `linear` and `bspline`, the B-spline node, `einstein`, `kron_contract`, `repsum`, `convexify`, `attachAssert`, `printme`, `dump`, `lift`, `find`, `map` (serial, threads or OpenMP) as one loop, external functions (dual numbers need derivative functions in the library, see [Compiled external functions](@ref)), rootfinder `newton`, integrators `rk` and `collocation` with first- and second-order sensitivities |
 | Files of CasADi | Saved functions from CasADi 3.8.2 or older (see [Load a model from another language](@ref)) |
 | Solver objects of CasADi | As SciML problems: `ODEProblem`, `NonlinearProblem`, `OptimizationProblem` (also of an `Opti` stack). In generated code through `solvers = CasADiCodegen.Solvers(...)`: `cvodes`, `idas`, `kinsol`, `fast_newton` with forward and reverse derivatives; `nlpsol` solvers, `Float64` only, forward and reverse; integrators with event functions, also with algebraic states, `Float64` only, forward only; `conic` solvers of quadratic problems. |
 | Linear algebra, not expanded | Matrix product, inner product, bilinear form, rank-one update, Frobenius, 1- and infinity norms, smallest and largest element, Kronecker product, `logsumexp`, determinant, inverse, linear solve |
@@ -123,6 +123,28 @@ package is refused at build time with a message that names the function and the 
   not jump there or later. The replacing code (see
   [Replace an integrator that has events](@ref)) applies the event and returns the state
   after it at that output time.
+
+## Compiled external functions
+
+Compiled code takes `Float64` only, so a call with ForwardDiff dual numbers gets its
+derivatives from other functions of the same library, with the names that CasADi uses:
+`jac_f`, the Jacobian blocks of `f`, or else `fwd1_f`, the derivative along one direction,
+which is called once per partial. Nested dual numbers need the derivatives of those
+functions too, for example `jac_jac_f`. A library without them throws an error that names
+the missing functions.
+
+CasADi writes only `f` unless it is told otherwise, so the derivatives are added when the C
+code is generated:
+
+```julia
+generator = casadi.CodeGenerator("model.c")
+casadi.add(generator, f)
+casadi.add(generator, casadi.jacobian(f))
+casadi.generate(generator)
+```
+
+A library written by hand gives `fwd1_f` the arguments of `f`, its results and one direction
+per argument, in this order. It can use `jac_f` only with `jac_f_sparsity_out`.
 
 ## Threads
 

@@ -58,7 +58,7 @@ an error, although agreement there does not prove agreement at every input.
 | `convexify`, which makes a symmetric matrix positive definite | The routines of CasADi 3.8.2 for the three strategies, statement by statement. `eigen-clip` and `eigen-reflect` refuse dual numbers, because the eigenvalue algorithm loses derivatives at elements near zero; CasADi has no derivative of the node |
 | `attachAssert`, `monitor`, `printme`, `dump`, `lift` (a mark for the lifted Newton method) | The check, print or file of CasADi; the value passes through |
 | `map`, serial, on threads or with OpenMP | One loop over blocks of columns in one thread; a map of a Julia function is written out, one call per block |
-| External function from a compiled library | A direct call of the library, `Float64` only |
+| External function from a compiled library | A direct call of the library; dual numbers through its derivative functions |
 | Rootfinder `newton` | The iteration of CasADi 3.8.2 with its line search and options; as in CasADi, a residual of NaN only counts as converged |
 | Integrators `rk` and `collocation` with forward and adjoint sensitivities and second derivatives | A loop over the step function of CasADi; a collocation step is a Newton rootfinder |
 

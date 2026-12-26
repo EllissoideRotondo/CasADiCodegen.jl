@@ -368,6 +368,8 @@ write_source(directory, name, text) = (path = joinpath(directory, name * ".c"); 
 # A function of a compiled library is called directly. The library here is the
 # C code that CasADi generates for a function, compiled with the C compiler of
 # the machine; without a compiler the scenario is skipped.
+nested_values(f, u) = ForwardDiff.jacobian(w -> vec(ForwardDiff.jacobian(f, w)), u)
+
 @testset "external function" begin
     compiler = something(Sys.which("cc"), Sys.which("gcc"), Some(nothing))
     if compiler === nothing
@@ -403,7 +405,38 @@ write_source(directory, name, text) = (path = joinpath(directory, name * ".c"); 
         @test @allocated(g(results, arguments)) <= 512        # 256 bytes on Julia 1.13, for the two calls of the library; the bound leaves room for another version
         @test isequal(written(f, values), mx_casadi(f, values))
         dual = ForwardDiff.Dual(0.4, 1.0)
-        @test_throws "\"model\" is compiled code, which takes Float64 only" g([fill(dual, 2), fill(dual, 0)], ([dual, dual], [dual]))
+        @test_throws "has no derivative of \"model\"" g([fill(dual, 2), fill(dual, 0)], ([dual, dual], [dual]))
+        @test_throws "takes Float64 and dual numbers only" K.external_call(external).f(Float32[1, 2], [1.0])
+        # The input `q` is an upper triangular matrix, and the third result has a structural zero.
+        @testset "derivatives from $label" for (label, count) in (("Jacobians", 1), ("directions", 2))
+            a, q = SX.sym("a", 2), SX.sym("q", casadi.Sparsity.upper(2))
+            source = CasADiCodegen.Function("smooth$count", [a, q], [casadi.sin(a) .* q[1, 2] + q * a, SX(2, 1), K.vertcat(SX[a[1] * a[2] * q[2, 2], SX(1, 1), exp(a[1])])])
+            derivative = count == 1 ? casadi.jacobian(source) : casadi.forward(source, 1)
+            second = count == 1 ? casadi.jacobian(derivative) : casadi.forward(derivative, 1)
+            cd(directory) do
+                generator = casadi.CodeGenerator("smooth$count.c")
+                foreach(f -> casadi.add(generator, f), (source, derivative, second))
+                casadi.generate(generator)
+                run(`$compiler -shared -fPIC -O1 smooth$count.c -o libsmooth$count.so`)
+            end
+            library = casadi.external("smooth$count", joinpath(directory, "libsmooth$count.so"))
+            compiled, plain_code = K.external_call(library).f, native(source)
+            whole(v) = (T = eltype(v); vcat(plain_code([zeros(T, 2), T[], zeros(T, 2)], (v[1:2], v[3:5]))...))
+            called(v) = vcat(compiled(v[1:2], v[3:5])...)
+            v = [0.4, -1.1, 0.7, 2.5, -0.3]
+            @test called(v) ≈ whole(v)
+            @test ForwardDiff.jacobian(called, v) ≈ ForwardDiff.jacobian(whole, v)
+            nested(f) = ForwardDiff.jacobian(u -> vec(ForwardDiff.jacobian(f, u)), v)
+            @test nested(called) ≈ nested(whole)
+            # One argument has no derivatives.
+            @test ForwardDiff.jacobian(u -> vcat(compiled(u, v[3:5])...), v[1:2]) ≈ ForwardDiff.jacobian(whole, v)[:, 1:2]
+            @test_throws "has no derivative" ForwardDiff.jacobian(u -> vec(nested_values(called, u)), v)
+            # The generated code of a graph that calls the library.
+            x = MX.sym("x", 2)
+            outer(f) = native(CasADiCodegen.Function("outer", [x], [f(2x, MX(casadi.DM(casadi.Sparsity.upper(2), v[3:5])))[1]]))
+            slope(g) = ForwardDiff.jacobian(u -> g([similar(u)], (u,))[1], v[1:2])
+            @test slope(outer(library)) ≈ slope(outer(source))
+        end
         @test_throws "is not a file" K.external_library(model)
         # The code copies a strided argument before the library reads it as adjacent values.
         A = [0.4 -1.1 9.0; 7.0 8.0 9.0]
@@ -418,6 +451,14 @@ write_source(directory, name, text) = (path = joinpath(directory, name * ".c"); 
         bare = K.ExternalCall("bare", joinpath(directory, "libbare.so"), [1], [1])
         @test bare([2.0]) == ([6.0],)
         @test_throws "failed with the code 1" bare([-2.0])
+        # A library written by hand, without sparsity patterns.
+        write(joinpath(directory, "cube.c"), """
+            int cube(const double** arg, double** res, long long* iw, double* w, int mem) { double x = arg[0][0]; res[0][0] = x * x * x; return 0; }
+            int fwd1_cube(const double** arg, double** res, long long* iw, double* w, int mem) { double x = arg[0][0]; res[0][0] = 3 * x * x * arg[2][0]; return 0; }
+            """)
+        run(`$compiler -shared -fPIC $(joinpath(directory, "cube.c")) -o $(joinpath(directory, "libcube.so"))`)
+        cube = native(casadi.external("cube", joinpath(directory, "libcube.so")))
+        @test ForwardDiff.derivative(x -> cube([[x]], ([x],))[1][1], 2.0) == 12.0
         # Regression: a refused memory object went to the function as the place -1.
         write(joinpath(directory, "busy.c"), """
             int busy_checkout(void) { return -1; }

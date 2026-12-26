@@ -40,8 +40,11 @@ A precompiled package can hold the object. The addresses of the library are not
 valid in another process, and Julia loads them as null, so the first call there
 opens the library again and reads the addresses and the sizes from it.
 
-The arguments must be contiguous vectors of `Float64`, because the function is
-compiled code. Only the element type is checked.
+Arguments of `Float64` must be contiguous vectors, because the function is compiled code;
+this is not checked. Dual numbers of ForwardDiff.jl, nested ones too, go through the
+derivative functions of the library, with the names and interfaces of CasADi:
+`jac_<name>` with its sparsity patterns, or else `fwd1_<name>`. A library with neither
+throws an error, as do other element types.
 """
 mutable struct ExternalCall
     const name::String
@@ -53,8 +56,9 @@ mutable struct ExternalCall
     checkout::Ptr{Cvoid}
     release::Ptr{Cvoid}
     sizes::NTuple{4,Int}                        # of the pointers to arguments and to results, and of the two work vectors
+    @atomic derivative::Any                     # `nothing`, or the `ExternalDerivative` that the first call with dual numbers makes
     ExternalCall(name::AbstractString, library::AbstractString, nnz_in, nnz_out, config_args = String[]; configured::Bool = false) =
-        open_library!(new(String(name), String(library), collect(Int, nnz_in), collect(Int, nnz_out), collect(String, config_args), C_NULL, C_NULL, C_NULL, (0, 0, 0, 0)); configured)
+        open_library!(new(String(name), String(library), collect(Int, nnz_in), collect(Int, nnz_out), collect(String, config_args), C_NULL, C_NULL, C_NULL, (0, 0, 0, 0), nothing); configured)
 end
 
 const LIBRARY_LOCK = ReentrantLock()
@@ -98,6 +102,7 @@ also finds the other fields.
         counted == C_NULL || ccall(counted, Cvoid, ())
         e.checkout, e.release = optional("_checkout"), optional("_release")
         e.sizes = (max(sizes[1][], length(e.nnz_in)), max(sizes[2][], length(e.nnz_out)), sizes[3][], sizes[4][])
+        @atomic :release e.derivative = nothing      # that of another process can be of another library
         @atomic :release e.entry = entry
     end
     e
@@ -125,9 +130,23 @@ function external_work(e::ExternalCall)
 end
 
 function (e::ExternalCall)(arguments::Vararg{Any,N}) where {N}
-    for a in arguments
-        @requires eltype(a) === Float64 "\"$(e.name)\" is compiled code, which takes Float64 only; got $(eltype(a))"
+    if !all(a -> eltype(a) === Float64, arguments)
+        T = promote_type(Float64, map(eltype, arguments)...)
+        @requires is_dual(T) "\"$(e.name)\" is compiled code, which takes Float64 and dual numbers only; got $(join(unique(map(eltype, arguments)), ", "))"
+        return dual_call(e, T, arguments)
     end
+    compiled_results(e, arguments)
+end
+
+"""
+    external_results(e::ExternalCall, arguments) -> tuple of results
+
+Call `e` with the collection `arguments` of its arguments, all of `Float64` or all of the same dual numbers.
+"""
+external_results(e::ExternalCall, arguments::AbstractVector{Vector{T}}) where {T} = dual_call(e, T, arguments)
+external_results(e::ExternalCall, arguments::AbstractVector{Vector{Float64}}) = compiled_results(e, arguments)
+
+function compiled_results(e::ExternalCall, arguments)
     (@atomic :acquire e.entry) == C_NULL && open_library!(e)
     s = external_work(e)::ExternalWork
     flag = GC.@preserve arguments s begin
@@ -145,6 +164,175 @@ function (e::ExternalCall)(arguments::Vararg{Any,N}) where {N}
     end
     flag == 0 || error("the external function \"$(e.name)\" failed with the code $flag")
     s.returned
+end
+
+# Dual numbers. The fields `value` and `partials` are those of ForwardDiff.jl, as in the helper `primal`
+# of generated code, so the package needs no dependency.
+is_dual(::Type{T}) where {T} = isconcretetype(T) && hasfield(T, :value) && hasfield(T, :partials)
+
+"""
+    ExternalDerivative
+
+The function `call` of the library that gives the derivative of an external function: its
+Jacobian blocks, ordered by result first, when `blocks` is true, or else the derivative along
+one direction, which follows the arguments and the results in its inputs.
+
+`gather` has, for each nonzero of each input of `call`, the nonzero of the argument, result or
+direction that it takes, or 0. An entry of `terms` is `(o, i, b, k, row, column)` for the
+nonzero `k` of the vector `b` that `call` returns, which is the derivative of the nonzero `row`
+of result `o` by the nonzero `column` of argument `i`. Without `blocks`, `i` and `column` are 0.
+"""
+struct ExternalDerivative
+    call::ExternalCall
+    blocks::Bool
+    gather::Vector{Vector{Int}}
+    terms::Vector{NTuple{6,Int}}
+end
+
+"""
+    pattern_elements(p) -> (size, elements)
+
+Return the number of elements of a sparsity pattern in the C form of CasADi, and the
+place of each nonzero among the elements, column by column.
+"""
+function pattern_elements(p::Ptr{Clonglong})
+    rows, columns, start = (Int(unsafe_load(p, k)) for k in 1:3)
+    start == 1 && return rows * columns, collect(1:rows*columns)
+    at(k) = Int(unsafe_load(p, k))
+    rows * columns, [at(3 + columns + k) + 1 + rows * (c - 1) for c in 1:columns for k in at(2+c)+1:at(3+c)]
+end
+
+"""
+    external_derivative(e::ExternalCall) -> ExternalDerivative
+
+Find the derivative function of the open library of `e`: `jac_<name>`, or else `fwd1_<name>`.
+Throws an error when the library has neither, or when the sizes of the function do not agree
+with those of `e`.
+"""
+@noinline function external_derivative(e::ExternalCall)
+    lock(LIBRARY_LOCK) do
+        found = @atomic :acquire e.derivative
+        found === nothing || return found::ExternalDerivative
+        handle = Libdl.dlopen(e.library)
+        symbol(name) = Libdl.dlsym(handle, name; throw_error = false)
+        # The size and the nonzeros of each input or output; a vector of the nonzeros when the library has no pattern.
+        function patterns(name, suffix, counts)
+            pattern = symbol(name * suffix)
+            pattern === nothing && return [(n, collect(1:n)) for n in counts]
+            map(eachindex(counts)) do k
+                p = ccall(pattern, Ptr{Clonglong}, (Clonglong,), k - 1)
+                p == C_NULL && error("the library $(e.library) has no pattern $k in \"$name$suffix\"")
+                pattern_elements(p)
+            end
+        end
+        ins, outs = patterns(e.name, "_sparsity_in", e.nnz_in), patterns(e.name, "_sparsity_out", e.nnz_out)
+        jacobian = "jac_" * e.name
+        blocks = symbol(jacobian) !== nothing && symbol(jacobian * "_sparsity_out") !== nothing
+        name = blocks ? jacobian : "fwd1_" * e.name
+        symbol(name) === nothing && error("the library $(e.library) has no derivative of \"$(e.name)\" for dual numbers: it needs \"$jacobian\" with \"$(jacobian)_sparsity_out\", or \"fwd1_$(e.name)\"")
+        sources = blocks ? [ins; outs] : [ins; outs; ins]
+        pairs = blocks ? [(o, i) for o in eachindex(outs) for i in eachindex(ins)] : [(o, 0) for o in eachindex(outs)]
+        inputs = patterns(name, "_sparsity_in", map(length ∘ last, sources))
+        results = patterns(name, "_sparsity_out", blocks ? zeros(Int, length(pairs)) : e.nnz_out)
+        call = ExternalCall(name, e.library, map(length ∘ last, inputs), map(length ∘ last, results))
+        agree = all(((a, b),) -> a[1] == b[1], zip(inputs, sources)) &&
+                all(((r, (o, i)),) -> r[1] == outs[o][1] * (i == 0 ? 1 : ins[i][1]), zip(results, pairs))
+        agree || error("the library $(e.library) has sizes in \"$name\" that do not agree with those of \"$(e.name)\"")
+        gather = [Int[something(place, 0) for place in indexin(input[2], source[2])] for (input, source) in zip(inputs, sources)]
+        # The places of the nonzeros are in increasing order.
+        place(set, x) = (k = searchsortedfirst(set, x); k <= length(set) && set[k] == x ? k : 0)
+        terms = NTuple{6,Int}[]
+        returned = cumsum(!isempty(elements) for (_, elements) in results)       # a call returns only the results with nonzeros
+        for ((_, elements), (o, i), b) in zip(results, pairs, returned), (k, element) in enumerate(elements)
+            column, row = fldmod1(element, max(outs[o][1], 1))
+            at_row, at_column = place(outs[o][2], row), i == 0 ? 0 : place(ins[i][2], column)
+            # The derivative of a structural zero, or by one, has no place in the arguments and results.
+            at_row == 0 || (i > 0 && at_column == 0) || push!(terms, (o, i, b, k, at_row, at_column))
+        end
+        made = ExternalDerivative(call, blocks, gather, terms)
+        @atomic :release e.derivative = made
+        made
+    end
+end
+
+"The arrays of one task for calls of an external function with the dual numbers `T` of the values `V`."
+struct DualWork{T,V,R<:Tuple}
+    arguments::Vector{Vector{T}}
+    values::Vector{Vector{V}}       # of the arguments, the results and the direction, in the order of `gather`
+    inputs::Vector{Vector{V}}       # of the derivative function
+    results::Vector{Vector{T}}
+    returned::R
+end
+
+function dual_work(e::ExternalCall, d::ExternalDerivative, ::Type{T}) where {T}
+    works = get!(() -> IdDict{Any,Any}(), task_local_storage(), d)::IdDict{Any,Any}
+    get!(works, T) do
+        vectors(S, sizes) = [Vector{S}(undef, n) for n in sizes]
+        V, results = fieldtype(T, :value), vectors(T, e.nnz_out)
+        DualWork(vectors(T, e.nnz_in), vectors(V, [e.nnz_in; e.nnz_out; d.blocks ? Int[] : e.nnz_in]), vectors(V, map(length, d.gather)),
+                 results, Tuple(r for r in results if !isempty(r)))
+    end
+end
+
+"""
+    dual_call(e::ExternalCall, T, arguments) -> tuple of results
+
+Return the results of `e` for arguments of the dual numbers `T`. The values and the
+derivatives come from calls with the values of the dual numbers, which can be dual numbers too.
+"""
+function dual_call(e::ExternalCall, ::Type{T}, arguments) where {T}
+    (@atomic :acquire e.entry) == C_NULL && open_library!(e)
+    known = @atomic :acquire e.derivative
+    d = (known === nothing ? external_derivative(e) : known)::ExternalDerivative
+    dual_results!(dual_work(e, d, T)::DualWork{T}, e, d, arguments)
+end
+
+function dual_results!(m::DualWork{T,V}, e::ExternalCall, d::ExternalDerivative, arguments) where {T,V}
+    n_in, n_out = length(e.nnz_in), length(e.nnz_out)
+    foreach(copyto!, m.arguments, arguments)
+    for i in 1:n_in
+        m.values[i] .= getfield.(m.arguments[i], :value)
+    end
+    # The next call overwrites the results, and the derivative function takes them as inputs.
+    y = external_results(e, view(m.values, 1:n_in))
+    foreach(copyto!, Iterators.filter(!isempty, view(m.values, n_in+1:n_in+n_out)), y)
+    for o in 1:n_out
+        m.results[o] .= T.(m.values[n_in+o])
+    end
+    if d.blocks
+        add_blocks!(m, derivative_results(m, d), d.terms)
+    else
+        for direction in 1:fieldcount(fieldtype(fieldtype(T, :partials), :values))
+            for i in 1:n_in
+                m.values[n_in+n_out+i] .= (getfield(getfield(x, :partials), :values)[direction] for x in m.arguments[i])
+            end
+            set_direction!(m, derivative_results(m, d), d.terms, direction)
+        end
+    end
+    m.returned
+end
+
+"Call the derivative function of `d` with the values in `m.values`; an input without a source is zero."
+function derivative_results(m::DualWork{T,V}, d::ExternalDerivative) where {T,V}
+    for (input, source, places) in zip(m.inputs, m.values, d.gather), k in eachindex(input)
+        input[k] = places[k] == 0 ? zero(V) : source[places[k]]
+    end
+    external_results(d.call, m.inputs)
+end
+
+function add_blocks!(m::DualWork{T}, blocks, terms) where {T}
+    for (o, i, b, k, row, column) in terms
+        r = m.results[o]
+        r[row] = T(getfield(r[row], :value), getfield(r[row], :partials) + getfield(m.arguments[i][column], :partials) * blocks[b][k])
+    end
+end
+
+function set_direction!(m::DualWork{T}, slopes, terms, direction) where {T}
+    P = fieldtype(T, :partials)
+    for (o, _, b, k, row, _) in terms
+        r = m.results[o]
+        r[row] = T(getfield(r[row], :value), P(Base.setindex(getfield(getfield(r[row], :partials), :values), slopes[b][k], direction)))
+    end
 end
 
 "True when `path` names a file, and false for a text that the system refuses as a path, such as one that is too long."
