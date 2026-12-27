@@ -39,7 +39,7 @@ CasADiCodegenSymbolicsExt = "Symbolics"
 [compat]
 ADTypes = "1"
 Aqua = "0.8.19"
-BifurcationKit = "0.8.1"
+BifurcationKit = "0.8.1, 0.9"
 CasADiNative = "0.2"
 ChainRulesCore = "1"
 CommonSolve = "0.2"

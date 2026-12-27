@@ -40,7 +40,7 @@ CasADiCodegen = {path = ".."}
 
 [compat]
 Attractors = "2"
-BifurcationKit = "0.8.9"
+BifurcationKit = "0.8.9, 0.9"
 ChainRulesCore = "1"
 ControlSystemsBase = "1"
 DataInterpolations = "10"
