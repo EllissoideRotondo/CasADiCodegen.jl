@@ -35,6 +35,14 @@ end
     @test solution[:ddx][end] ≈ -9 * cos(6.0) rtol = 1e-8
 end
 
+# The code of an observed variable had its name in the name of a CasADi function, which must be ASCII.
+@testset "an observed variable has a Greek name" begin
+    t, x, θ = SX.sym("t"), SX.sym("x"), SX.sym("θ")
+    sys = System([Differential(t)(x) ~ -θ, θ ~ 2x], t)
+    solution = solve(SciMLBase.ODEProblem(sys, [x => 1.0], (0.0, 1.0)))
+    @test solution[:θ][end] ≈ 2 * exp(-2) rtol = 1e-8
+end
+
 @testset "aliases of a circuit are eliminated into observed variables" begin
     t, R, Cap, V = SX.sym("t"), SX.sym("R"), SX.sym("C"), SX.sym("V")
     D = Differential(t)

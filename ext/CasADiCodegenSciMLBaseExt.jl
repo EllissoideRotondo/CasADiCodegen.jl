@@ -1876,7 +1876,8 @@ function observed_functions(f::CasADiCodegen.Function, arguments, values, codege
     observed = Dict{Symbol,Any}()
     for (o, value) in enumerate(values)
         name = casadi.name_out(f, o)
-        g = G.build_function(CasADiCodegen.Function("sciml_observed_" * name, arguments, [value]); expression = Val{false}, codegen...)[1]
+        # A result can have a name that CasADi refuses for a function, such as "θ".
+        g = G.build_function(CasADiCodegen.Function("sciml_observed_$o", arguments, [value]); expression = Val{false}, codegen...)[1]
         call = length(arguments) == 1 ? (u, p, t...) -> g(u) : length(arguments) == 2 ? (u, p, t...) -> g(u, given(p)) : (u, p, t) -> g(u, given(p), t)
         n = casadi.size1(casadi.sparsity(value))
         observed[Symbol(name)] = n == 1 ? (arguments...) -> call(arguments...)[1] : (arguments...) -> collect(vec(call(arguments...)))
