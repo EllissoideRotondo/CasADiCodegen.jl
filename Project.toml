@@ -1,6 +1,6 @@
 name = "CasADiCodegen"
 uuid = "2e42ddf9-3b2b-405e-8fd5-d52a4b84c49f"
-version = "0.31.0"
+version = "0.32.0"
 authors = ["Alex Pascarella <alex.pascarella@ellissoide.com>"]
 
 [deps]
