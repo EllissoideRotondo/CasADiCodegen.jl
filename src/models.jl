@@ -273,7 +273,17 @@ function System(equations::AbstractVector, t::SX; parameters::AbstractVector = S
         z = SX[tops; z]
         alg = r
     end
+    System(String(name), time, x, z, p, ode, alg, observed; baumgarte_pole)
+end
 
+"""
+    System(name, time, x, z, p, ode, alg, observed; baumgarte_pole = 0.0)
+
+The model in the semi-explicit form that the scalar symbols and expressions give, with its
+index reduced to 1 when it has algebraic states `z`.
+"""
+function System(name::String, time::SX, x::Vector{SX}, z::Vector{SX}, p::Vector{SX}, ode::Vector{SX}, alg::Vector{SX},
+                observed::Vector{Pair{SX,SX}}; baumgarte_pole::Real = 0.0)
     invariants, index = SX(0, 1), 0
     if !isempty(z)
         dae = Dict("x" => column(x), "z" => column(z), "t" => time, "ode" => column(ode), "alg" => column(alg))
@@ -285,7 +295,7 @@ function System(equations::AbstractVector, t::SX; parameters::AbstractVector = S
     end
     check_names(String[casadi.name.(x); casadi.name.(z); casadi.name.(p); casadi.name.(first.(observed))])
     @ensures length(ode) == length(x) && length(alg) == length(z) "System: the compiled model is not square"
-    System(String(name), time, x, z, p, ode, alg, observed, invariants, index)
+    System(name, time, x, z, p, ode, alg, observed, invariants, index)
 end
 
 function check_names(names::Vector{String})

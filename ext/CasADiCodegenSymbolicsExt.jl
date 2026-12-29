@@ -61,22 +61,25 @@ function assemble(values, shape)
 end
 
 """
-    translate(e, known) -> SX or Number
+    translate(e, known, definitions = Dict()) -> SX or Number
 
 The CasADi value of the Symbolics expression `e`, from the values `known` of its symbols.
-`known` also holds the value of each subexpression that has been translated, so a shared
-subexpression is translated once.
+A symbol without a value there can have an expression in `definitions`, which must not
+lead back to the symbol. `known` also holds the value of each subexpression that has been
+translated, so a shared subexpression is translated once.
 """
-function translate(e, known::Dict)
+function translate(e, known::Dict, definitions::Dict = Dict{Any,Any}())
     haskey(known, e) && return known[e]
-    value = if SU.isconst(e)
+    value = if haskey(definitions, e)
+        translate(definitions[e], known, definitions)
+    elseif SU.isconst(e)
         constant = SU.unwrap_const(e)
         @requires constant isa Real "casadi_function: the complex or non-numeric constant $constant has no CasADi value"
         constant isa Rational ? float(constant) : constant
     elseif SU.iscall(e)
         op = SU.operation(e)
         @requires op in OPERATIONS || haskey(SUBSTITUTES, op) "casadi_function: the operation $op has no CasADi counterpart"
-        get(SUBSTITUTES, op, op)(map(a -> translate(a, known), SU.arguments(e))...)
+        get(SUBSTITUTES, op, op)(map(a -> translate(a, known, definitions), SU.arguments(e))...)
     else
         throw(ArgumentError("casadi_function: the symbol $e is not an input"))
     end

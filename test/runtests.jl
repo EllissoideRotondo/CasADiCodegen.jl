@@ -11,7 +11,7 @@ using Test
 # groups also run the checks of the exhaustive tier (`EXHAUSTIVE` in helpers.jl):
 # slow cases of behaviors that the default run checks in a faster case.
 # The slowest groups come first, so that they do not start last.
-const GROUPS = ("integrator", "mx", "forms", "cache", "casadi", "emit", "nodes", "solvers", "switches", "optimization", "callback", "sciml", "bifurcation", "root", "api", "rules", "variational", "traced", "symbolics", "models", "quality")
+const GROUPS = ("integrator", "mx", "forms", "cache", "casadi", "emit", "nodes", "solvers", "switches", "optimization", "callback", "sciml", "bifurcation", "root", "api", "rules", "variational", "traced", "symbolics", "modelingtoolkit", "models", "quality")
 
 # `Pkg.test` forces bounds checks, with which Julia 1.12 compiles the code of the solvers several times
 # slower. The groups on 1.12 therefore run with the default, as in CI; on 1.13 they keep the forced checks.

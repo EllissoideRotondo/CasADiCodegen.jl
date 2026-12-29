@@ -37,6 +37,7 @@ these differences:
 ```@docs
 CasadiFunction
 CasADiCodegen.casadi_function
+CasADiCodegen.casadi_function(::AbstractString, ::ModelingToolkitBase.System)
 build_function
 generate_julia
 ```
@@ -51,6 +52,7 @@ CasADiCodegen.Models
 CasADiCodegen.Models.Differential
 CasADiCodegen.Models.Equation
 CasADiCodegen.Models.System
+CasADiCodegen.Models.System(::ModelingToolkitBase.System)
 CasADiCodegen.Models.unknowns
 CasADiCodegen.Models.algebraic
 CasADiCodegen.Models.parameters

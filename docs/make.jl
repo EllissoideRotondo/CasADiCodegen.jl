@@ -1,7 +1,7 @@
 using Documenter
 using CasADiCodegen
 # Symbolics.jl loads its extension here, so that its precompilation prints nothing in a doctest.
-import SciMLBase, ChainRulesCore, SparseArrays, OptimizationIpopt, BifurcationKit, Symbolics
+import SciMLBase, ChainRulesCore, SparseArrays, OptimizationIpopt, BifurcationKit, Symbolics, ModelingToolkit, ModelingToolkitBase
 
 extension(name) = Base.get_extension(CasADiCodegen, name)
 
@@ -25,6 +25,7 @@ extensions = [
     extension(:CasADiCodegenSparseArraysExt),
     extension(:CasADiCodegenOptimizationBaseExt),
     extension(:CasADiCodegenBifurcationKitExt),
+    extension(:CasADiCodegenModelingToolkitBaseExt),
 ]
 
 makedocs(;
@@ -57,6 +58,7 @@ makedocs(;
                 "howto/equations.md",
                 "howto/load_model.md",
                 "howto/symbolics.md",
+                "howto/modelingtoolkit.md",
                 "howto/traced_models.md",
                 "howto/callbacks.md",
             ],

@@ -7,8 +7,8 @@ run without CasADi. They accept arrays, static arrays, sparse matrices and Forwa
 dual numbers.
 
 A model can be a CasADi function built in Julia, a file saved by CasADi from Python,
-MATLAB or C++, generic Julia code traced into CasADi, or equations compiled by
-`CasADiCodegen.Models`. The generated code can call Julia functions and SciML solvers, and
+MATLAB or C++, generic Julia code traced into CasADi, equations compiled by
+`CasADiCodegen.Models`, or [a compiled ModelingToolkit.jl system](@ref "Use a ModelingToolkit.jl system"). The generated code can call Julia functions and SciML solvers, and
 it can serve as the function of a SciML problem.
 
 To run a model with CasADi itself, in C or with CasADi's solvers, use the CasADi front end

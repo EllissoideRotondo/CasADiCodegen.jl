@@ -10,8 +10,8 @@ end of CasADi, and get Julia functions that run without CasADi. They accept Juli
 arrays, static arrays, sparse matrices and ForwardDiff.jl dual numbers.
 
 A model can be a CasADi function built in Julia, a file saved by CasADi from Python,
-MATLAB or C++, generic Julia code traced into CasADi, or equations with time
-derivatives. The generated code can call Julia functions and SciML solvers, and it can
+MATLAB or C++, generic Julia code traced into CasADi, equations with time derivatives,
+or a compiled [ModelingToolkit.jl](https://docs.sciml.ai/ModelingToolkit/stable/) system. The generated code can call Julia functions and SciML solvers, and it can
 serve as the function of a SciML problem. `build_function` works like its namesake in
 [Symbolics.jl](https://docs.sciml.ai/Symbolics/stable/). To run a model with CasADi
 itself, in C or with CasADi's solvers, use the CasADi front end and its C code

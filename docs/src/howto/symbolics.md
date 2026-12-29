@@ -3,8 +3,8 @@
 [`casadi_function`](@ref CasADiCodegen.casadi_function) translates Symbolics.jl
 expressions into a CasADi function, which [`build_function`](@ref) and
 [the integrator page](@ref "Integrate a differential equation") take like any other. The
-method exists once Symbolics.jl is loaded, and it translates expressions only, not a
-ModelingToolkit system.
+method exists once Symbolics.jl is loaded. For a whole system, see
+[Use a ModelingToolkit.jl system](@ref).
 
 ## Translate expressions into a CasADi function
 
